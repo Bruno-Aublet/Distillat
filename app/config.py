@@ -4,11 +4,13 @@ et des emplacements de stockage persistants (indépendants du dossier de
 l'application, pour ne pas perdre ces données si l'utilisateur
 supprime/remplace le dossier de l'exe)."""
 import ctypes
+import filecmp
 import json
 import msvcrt
 import os
 import shutil
 import sys
+import uuid
 import winreg
 from contextlib import contextmanager
 from pathlib import Path
@@ -179,6 +181,138 @@ def ensure_dstl_file_association() -> None:
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
     except OSError:
         pass
+
+
+# Gestionnaire de miniatures .dstl (DLL native, sources dans shell_thumbnail/).
+# Le CLSID doit rester identique à CLSID_DistillatThumbnailProvider dans
+# shell_thumbnail/DistillatThumbs.cpp. Le nom de la DLL est fixe : une DLL
+# mise à jour est détectée par comparaison de contenu (voir
+# ensure_dstl_thumbnail_handler()).
+_THUMBNAIL_HANDLER_CLSID = "{CFDC04D7-751B-4145-935F-D6D8BFB0A65A}"
+_THUMBNAIL_DLL_NAME = "DistillatThumbs.dll"
+# Anciennes DLL mises de côté lors d'une mise à jour (renommées, voir
+# _install_thumbnail_dll()), et copie temporaire éventuellement restée d'une
+# installation interrompue : supprimées dès que Windows les a libérées.
+_THUMBNAIL_LEFTOVER_GLOBS = (f"{_THUMBNAIL_DLL_NAME}.*.old", f"{_THUMBNAIL_DLL_NAME}.tmp")
+# Identifiant fixe défini par Windows pour IThumbnailProvider.
+_THUMBNAIL_PROVIDER_SHELLEX_ID = "{e357fccd-a995-4576-b01f-234630154e96}"
+
+
+def get_thumbnail_handler_dir() -> Path:
+    """Emplacement fixe où est copiée la DLL du gestionnaire de miniatures
+    (sous-dossier de get_settings_dir(), même emplacement quel que soit le mode
+    de lancement) : le Registre pointe vers ce chemin, qui ne dépend donc
+    jamais de l'emplacement du dossier de Distillat."""
+    return get_settings_dir() / "shell"
+
+
+def ensure_dstl_thumbnail_handler() -> None:
+    """Enregistre pour l'utilisateur courant (HKEY_CURRENT_USER\\Software\\Classes,
+    aucun droit administrateur requis) le gestionnaire de miniatures qui
+    affiche la couverture du livre comme miniature des fichiers .dstl dans
+    l'Explorateur Windows.
+
+    La DLL livrée avec l'application (get_resource_dir()/shell_thumbnail/bin)
+    est copiée vers l'emplacement fixe get_thumbnail_handler_dir() et
+    enregistrée depuis là : déplacer, renommer ou remplacer ensuite le dossier
+    de Distillat n'a aucun effet sur les miniatures. Agit en mode compilé comme
+    en développement (la DLL ne dépend ni de l'exe ni de Python).
+
+    À chaque lancement, compare le contenu de la DLL livrée à celui de la DLL
+    installée (simple lecture) : identiques, rien n'est écrit ; différentes
+    (DLL recompilée livrée avec une nouvelle version de Distillat), la DLL
+    installée est remplacée sous le même nom (voir _install_thumbnail_dll()).
+    Le Registre n'est écrit qu'au premier lancement, ou si ses clés ont
+    disparu ou ne correspondent plus.
+
+    La classe COM est aussi enregistrée pour toute la machine
+    (HKEY_LOCAL_MACHINE\\Software\\Classes\\CLSID) quand Distillat en a le
+    droit : quand l'Explorateur tourne avec des droits administrateur (UAC
+    désactivé, constaté le 2026-12-13 sur la machine de l'utilisateur),
+    Windows ignore les classes COM enregistrées dans HKEY_CURRENT_USER et
+    l'extraction de miniature échoue en REGDB_E_CLASSNOTREG. Sans ce droit
+    (UAC activé), l'échec est ignoré et seul l'enregistrement utilisateur
+    reste. L'association .dstl\\ShellEx, elle, suffit dans HKEY_CURRENT_USER.
+
+    Toute erreur est absorbée silencieusement : c'est une commodité, jamais
+    une condition de démarrage."""
+    try:
+        target_dir = get_thumbnail_handler_dir()
+        target = target_dir / _THUMBNAIL_DLL_NAME
+        source = get_resource_dir() / "shell_thumbnail" / "bin" / _THUMBNAIL_DLL_NAME
+        inproc_subkey = rf"Software\Classes\CLSID\{_THUMBNAIL_HANDLER_CLSID}\InprocServer32"
+        shellex_subkey = rf"Software\Classes\.dstl\ShellEx\{_THUMBNAIL_PROVIDER_SHELLEX_ID}"
+
+        if source.is_file() and not (target.is_file() and filecmp.cmp(source, target, shallow=False)):
+            _install_thumbnail_dll(source, target)
+        _remove_thumbnail_dll_leftovers(target_dir)
+        if not target.is_file():
+            return
+
+        changed = False
+        user_registered = (
+            _registry_string_value(winreg.HKEY_CURRENT_USER, inproc_subkey) == str(target)
+            and _registry_string_value(winreg.HKEY_CURRENT_USER, shellex_subkey) == _THUMBNAIL_HANDLER_CLSID
+        )
+        if not user_registered:
+            _register_thumbnail_class(winreg.HKEY_CURRENT_USER, target)
+            _set_registry_string_value(winreg.HKEY_CURRENT_USER, shellex_subkey, None, _THUMBNAIL_HANDLER_CLSID)
+            changed = True
+
+        if _registry_string_value(winreg.HKEY_LOCAL_MACHINE, inproc_subkey) != str(target):
+            try:
+                _register_thumbnail_class(winreg.HKEY_LOCAL_MACHINE, target)
+                changed = True
+            except OSError:
+                pass  # pas de droits administrateur : enregistrement utilisateur seul.
+
+        if changed:
+            # SHCNE_ASSOCCHANGED/SHCNF_IDLIST : l'Explorateur prend en compte
+            # le nouveau gestionnaire sans redémarrage.
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except OSError:
+        pass
+
+
+def _register_thumbnail_class(hive, dll_path: Path) -> None:
+    """Écrit la classe COM du gestionnaire de miniatures (CLSID ->
+    InprocServer32 = chemin de la DLL) dans la ruche donnée."""
+    clsid_subkey = rf"Software\Classes\CLSID\{_THUMBNAIL_HANDLER_CLSID}"
+    _set_registry_string_value(hive, clsid_subkey, None, "Distillat - miniatures .dstl")
+    _set_registry_string_value(hive, rf"{clsid_subkey}\InprocServer32", None, str(dll_path))
+    _set_registry_string_value(hive, rf"{clsid_subkey}\InprocServer32", "ThreadingModel", "Apartment")
+
+
+def _install_thumbnail_dll(source: Path, target: Path) -> None:
+    """Copie (ou remplace) la DLL installée sous son nom fixe.
+
+    Une DLL en cours d'utilisation par l'Explorateur (ou son processus
+    d'isolation dllhost.exe) ne peut être ni écrasée ni supprimée, mais
+    Windows autorise à la renommer : l'ancienne est donc renommée sur place
+    (suffixe unique .old), puis la nouvelle prend son nom. Le processus qui
+    l'avait chargée continue d'utiliser l'ancienne jusqu'à ce qu'il la
+    libère ; les .old sont supprimés par _remove_thumbnail_dll_leftovers(),
+    aussitôt si l'ancienne DLL n'était pas chargée, sinon à un lancement
+    suivant. Copie préalable vers un fichier
+    temporaire : jamais de DLL tronquée sous le nom final en cas
+    d'interruption."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    shutil.copyfile(source, temporary)
+    if target.exists():
+        target.rename(target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.old"))
+    os.replace(temporary, target)
+
+
+def _remove_thumbnail_dll_leftovers(target_dir: Path) -> None:
+    if not target_dir.is_dir():
+        return
+    for pattern in _THUMBNAIL_LEFTOVER_GLOBS:
+        for item in target_dir.glob(pattern):
+            try:
+                item.unlink()
+            except OSError:
+                pass
 
 
 def _registry_string_value(hive, subkey: str) -> str | None:

@@ -99,6 +99,7 @@ def _route_to_empty_instance(report_path: str) -> bool:
 def main() -> None:
     config.copy_sample_reports()
     config.ensure_dstl_file_association()
+    config.ensure_dstl_thumbnail_handler()
     i18n.init_language()
 
     app = QApplication(sys.argv)

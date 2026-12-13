@@ -24,7 +24,7 @@ confidentiels.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) (le fichier
 `.zip` à télécharger se trouve tout en bas de la page de la release).
 
-**Version 1.5.1**
+**Version 1.6.0**
 
 Application Windows avec interface PyQt5 pour générer une fiche de lecture
 complète (résumés, personnages, analyse) à partir d'un livre EPUB ou PDF, via
@@ -102,6 +102,13 @@ qualité littéraire d'une intrigue originale.
    double-cliquant dessus directement dans l'Explorateur Windows. Si la
    fiche affichée n'a pas été sauvegardée, l'application demande confirmation
    avant de la remplacer ou de se fermer.
+
+Dans l'Explorateur Windows, les fiches `.dstl` qui ont une couverture
+l'affichent comme miniature (vues « Icônes moyennes » et plus grandes, et
+volet de visualisation). Les vues « Liste » et « Détails » gardent l'icône
+habituelle. Cette fonction est activée automatiquement au premier lancement
+de Distillat, sans droits administrateur, et continue de fonctionner même si
+le dossier de l'application est déplacé ou remplacé.
 
 La clé API Gemini est demandée au premier lancement et stockée de façon
 chiffrée via le Gestionnaire d'identification Windows (voir
@@ -230,6 +237,14 @@ elle-même - régénérez-le si le PNG source change.
 Pour distribuer l'application, copiez l'intégralité du dossier
 `dist/Distillat/`.
 
+Le gestionnaire de miniatures `.dstl` de l'Explorateur est une petite DLL
+native (sources dans `shell_thumbnail/`). La DLL compilée
+(`shell_thumbnail/bin/`) est conservée dans le dépôt : `build.py` n'a pas
+besoin de compilateur C++. Ce n'est qu'en cas de modification de
+`DistillatThumbs.cpp` qu'il faut la recompiler avec
+`shell_thumbnail\build_dll.bat` (Visual Studio Build Tools, composant C++
+x64 requis).
+
 ## Sécurité de la clé API
 
 La clé API Gemini n'est **jamais stockée en clair sur disque**. Elle est
@@ -255,6 +270,11 @@ lors d'une mise à jour) :
   profils, prompts personnalisés, état de reprise, journaux de diagnostic) :
   `%APPDATA%\Distillat\`. Le détail de chaque fichier est documenté dans
   `ARCHITECTURE.md` pour qui souhaite l'implémentation exacte.
+- **Gestionnaire de miniatures `.dstl`** : DLL copiée dans
+  `%APPDATA%\Distillat\shell\` et enregistrée pour l'utilisateur courant
+  (`HKEY_CURRENT_USER\Software\Classes`), ainsi que pour toute la machine
+  (`HKEY_LOCAL_MACHINE\Software\Classes`) si Distillat dispose des droits
+  administrateur, ce qui est nécessaire quand l'UAC est désactivé.
 - **Fiches sauvegardées** (`.dstl`) et **exports PDF** : `Documents\Distillat\Fiches\`
   au tout premier usage, puis le dernier dossier utilisé pour ce type de
   fichier (fiche ou PDF, mémorisés séparément) est proposé par défaut par
@@ -301,7 +321,7 @@ its services - avoid submitting sensitive or confidential documents.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) page (the
 `.zip` file to download is at the bottom of the release page).
 
-**Version 1.5.1**
+**Version 1.6.0**
 
 Windows application with a PyQt5 interface to generate a complete reading
 report (summaries, characters, analysis) from an EPUB or PDF book, via the
@@ -377,6 +397,12 @@ quality of an original plot.
    dropping it into the application, or by double-clicking it directly in
    Windows Explorer. If the displayed report hasn't been saved, the
    application asks for confirmation before replacing it or closing.
+
+In Windows Explorer, `.dstl` reports that have a cover display it as their
+thumbnail (in "Medium icons" and larger views, and in the preview pane). The
+"List" and "Details" views keep the usual icon. This feature is enabled
+automatically on the first launch of Distillat, without administrator rights,
+and keeps working even if the application folder is moved or replaced.
 
 The Gemini API key is requested on first launch and stored encrypted via the
 Windows Credential Manager (see
@@ -499,6 +525,12 @@ regenerate it if the source PNG changes.
 
 To distribute the application, copy the entire `dist/Distillat/` folder.
 
+The Explorer thumbnail handler for `.dstl` files is a small native DLL
+(sources in `shell_thumbnail/`). The compiled DLL (`shell_thumbnail/bin/`) is
+kept in the repository, so `build.py` needs no C++ compiler. It only has to be
+rebuilt with `shell_thumbnail\build_dll.bat` (Visual Studio Build Tools with
+the x64 C++ component) if `DistillatThumbs.cpp` changes.
+
 ## API key security
 
 The Gemini API key is **never stored in plain text on disk**. It is saved
@@ -524,6 +556,10 @@ update):
   prompts, resume state, diagnostic logs): `%APPDATA%\Distillat\`. Each
   file's exact purpose is documented in `ARCHITECTURE.md` for anyone who
   needs the implementation detail.
+- **`.dstl` thumbnail handler**: DLL copied to `%APPDATA%\Distillat\shell\`
+  and registered for the current user (`HKEY_CURRENT_USER\Software\Classes`),
+  and also machine-wide (`HKEY_LOCAL_MACHINE\Software\Classes`) when
+  Distillat has administrator rights, which is required when UAC is disabled.
 - **Saved reports** (`.dstl`) and **PDF exports**: `Documents\Distillat\Fiches\`
   on first use, then the last folder used for that type of file (report or
   PDF, remembered separately) is offered by default by **Save the report…**,

@@ -23,7 +23,9 @@ sauvegarde JSON et/ou export PDF.
 - **`main.py`** : point d'entrée. Copie les fiches d'exemple dans le
   dossier normal des fiches (`config.copy_sample_reports()`, voir
   `app/config.py` ci-dessous), enregistre l'association de fichier `.dstl`
-  (`config.ensure_dstl_file_association()`), initialise la langue de l'UI
+  (`config.ensure_dstl_file_association()`) puis le gestionnaire de
+  miniatures `.dstl` de l'Explorateur
+  (`config.ensure_dstl_thumbnail_handler()`), initialise la langue de l'UI
   (`i18n.init_language()`, avant toute construction de fenêtre puisque tous
   les textes affichés en dépendent), configure l'icône, applique un style
   `QToolTip` global (`app.setStyleSheet(...)`, fond jaune pâle `#ffffe1` avec
@@ -158,6 +160,87 @@ sauvegarde JSON et/ou export PDF.
     aucun usage actuel ni par l'application ni par Windows en local (le
     double-clic ne dépend que de l'association d'extension) : anticipation
     d'un éventuel usage web futur.
+  - `ensure_dstl_thumbnail_handler()` (appelée depuis `main.py` juste après
+    `ensure_dstl_file_association()`, **en mode compilé comme en
+    développement**) : enregistre le gestionnaire de miniatures qui affiche
+    la couverture du livre comme miniature des `.dstl` dans l'Explorateur
+    (DLL native, voir `shell_thumbnail/` ci-dessous). Copie la DLL livrée
+    avec l'application (`get_resource_dir()/shell_thumbnail/bin/`) vers
+    l'emplacement fixe `get_thumbnail_handler_dir()`
+    (`get_settings_dir()/shell`, soit `%APPDATA%\Distillat\shell\`), puis
+    écrit dans `HKEY_CURRENT_USER\Software\Classes` (sans droits
+    administrateur ; la classe COM est aussi écrite dans
+    `HKEY_LOCAL_MACHINE` si possible, voir plus bas) : `CLSID\{CFDC04D7-...}\InprocServer32` = chemin de la
+    DLL copiée (`ThreadingModel` = `Apartment`) et
+    `.dstl\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}` (identifiant fixe
+    de Windows pour `IThumbnailProvider`) = ce CLSID.
+    - **Pourquoi une copie vers un emplacement fixe** : l'enregistrement COM
+      ne copie pas la DLL dans Windows, il inscrit seulement son chemin
+      absolu dans le Registre, d'où l'Explorateur la charge à chaque
+      miniature. Enregistrée directement depuis le dossier de Distillat, la
+      DLL cesserait de fonctionner dès que l'utilisateur déplace ou remplace
+      ce dossier (Distillat est distribué en zip sans installateur). Copiée
+      sous `%APPDATA%`, elle est indépendante du dossier de l'application ;
+      c'est aussi pourquoi la restriction au mode compilé de
+      `ensure_dstl_file_association()` (qui, elle, associe l'exe) ne
+      s'applique pas ici.
+    - **Nom de fichier fixe** (`_THUMBNAIL_DLL_NAME` =
+      `DistillatThumbs.dll`), jamais versionné. À chaque lancement, simple
+      **lecture** comparative (`filecmp.cmp(..., shallow=False)`) de la DLL
+      livrée et de la DLL installée : identiques (cas normal), rien n'est
+      écrit, ni sur disque ni dans le Registre. Différentes (DLL recompilée
+      livrée avec une nouvelle version de Distillat),
+      `_install_thumbnail_dll()` la remplace sous le même nom, sans toucher
+      au Registre puisque le chemin ne change pas. Mettre à jour la DLL se
+      résume donc à modifier le C++, relancer `build_dll.bat` et remplacer
+      le fichier de `bin/` : aucun nom à changer nulle part.
+    - **Remplacement d'une DLL en cours d'utilisation** : une DLL chargée
+      par l'Explorateur (ou son processus d'isolation `dllhost.exe`) ne peut
+      être ni écrasée ni supprimée, mais Windows autorise à la **renommer**
+      (vérifié le 2026-12-13). `_install_thumbnail_dll()` copie donc la
+      nouvelle vers `DistillatThumbs.dll.tmp`, renomme l'ancienne en
+      `DistillatThumbs.dll.<8 hex>.old`, puis `os.replace()` du `.tmp` vers
+      le nom final (jamais de DLL tronquée sous le nom final en cas
+      d'interruption). Le processus qui avait chargé l'ancienne continue de
+      l'utiliser jusqu'à la libérer : une miniature générée juste après la
+      mise à jour peut encore venir de l'ancienne DLL.
+      `_remove_thumbnail_dll_leftovers()` supprime ensuite les `.old` et un
+      éventuel `.tmp` orphelin, aussitôt si possible, sinon (encore chargée)
+      à un lancement suivant.
+    - Le Registre n'est écrit qu'au premier lancement, ou si
+      `InprocServer32`/la clé `ShellEx` ont disparu ou ne correspondent plus
+      (sans recopier une DLL déjà à jour).
+    - **Classe COM aussi enregistrée dans `HKEY_LOCAL_MACHINE`** (seulement
+      `CLSID\{...}` et `InprocServer32`, via `_register_thumbnail_class()`),
+      quand Distillat en a le droit. Bug constaté le 2026-12-13 sur la
+      machine de l'utilisateur, dont l'UAC est désactivé (`EnableLUA = 0`,
+      tous les processus tournent avec des droits administrateur) :
+      l'enregistrement uniquement dans `HKEY_CURRENT_USER` était correct
+      (`AssocQueryString` trouvait bien le CLSID, `CoCreateInstance` direct
+      réussissait), mais l'extraction de miniature par le Shell
+      (`IThumbnailCache::GetThumbnail`, `BindToHandler(BHID_ThumbnailHandler)`)
+      échouait en `REGDB_E_CLASSNOTREG` (`0x80040154`) : avec des droits
+      administrateur, Windows ignore les classes COM de `HKEY_CURRENT_USER`.
+      `DisableProcessIsolation = 1` ne change rien (essayé, puis retiré).
+      Avec la classe dans `HKEY_LOCAL_MACHINE`, la miniature est produite ;
+      l'association `.dstl\ShellEx` peut rester dans `HKEY_CURRENT_USER`.
+      Même constat chez d'autres projets (SumatraPDF #6673, F3D #3569).
+      Sans droits administrateur (UAC activé), l'écriture échoue, l'échec
+      est ignoré et seul l'enregistrement utilisateur reste ; qu'il suffise
+      alors n'a **pas été vérifié** (impossible sur la machine de
+      l'utilisateur). Dans ce cas, la tentative d'écriture
+      `HKEY_LOCAL_MACHINE` est refaite (et échoue) à chaque lancement, sans
+      conséquence. Limite connue : la clé machine pointe vers la DLL dans
+      le `%APPDATA%` de l'utilisateur qui a lancé Distillat en dernier ; sur
+      une machine partagée par plusieurs comptes administrateurs utilisant
+      tous Distillat, chacun la réécrit vers son propre dossier.
+    - `_THUMBNAIL_HANDLER_CLSID` doit rester identique à
+      `CLSID_DistillatThumbnailProvider` dans `DistillatThumbs.cpp`.
+    - Toute erreur (`OSError`) est absorbée silencieusement ; DLL source
+      absente = aucune copie (la DLL déjà installée, s'il y en a une, reste
+      en service et son enregistrement est toujours vérifié). Aucun désinstalleur : la DLL et les clés
+      restent en place si Distillat est supprimé (sans conséquence, les
+      miniatures continuent même de s'afficher).
   - Clés API Gemini stockées chiffrées via `keyring` (Gestionnaire
     d'identification Windows), jamais en clair sur disque. Depuis l'ajout du
     support multi-instances (2026-07-22, voir `app/instance_lock.py`
@@ -474,6 +557,44 @@ sauvegarde JSON et/ou export PDF.
   `UnidentifiedImageError`/`OSError`/`Image.DecompressionBombError` (renvoie
   les bytes d'origine) : une couverture illisible ou piégée ne doit jamais
   faire échouer tout le parsing du livre.
+
+- **`shell_thumbnail/`** (gestionnaire de miniatures `.dstl` de
+  l'Explorateur, C++ natif, enregistré par
+  `config.ensure_dstl_thumbnail_handler()` ci-dessus) :
+  - `DistillatThumbs.cpp` : objet COM implémentant `IInitializeWithStream`
+    + `IThumbnailProvider`. Choix délibéré de `IInitializeWithStream`
+    (plutôt que `IInitializeWithFile`) : Windows exécute alors le
+    gestionnaire dans un processus isolé (`dllhost.exe`), jamais dans
+    `explorer.exe`, si bien qu'une fiche corrompue ou piégée ne peut pas
+    faire planter l'Explorateur. Lit le fichier (plafond 64 Mo), cherche la
+    clé JSON `"cover_image_base64"` (ignorée si ses guillemets sont échappés,
+    c'est-à-dire si elle apparaît dans un texte de la fiche), applique le
+    même plafond de 20 millions de caractères que
+    `book_report._MAX_COVER_B64_LENGTH`, décode le base64
+    (`CryptStringToBinaryA`) puis l'image via WIC (JPEG et tout autre format
+    reconnu par Windows, au cas où une couverture n'aurait pas été
+    recompressée par `shrink_cover_image()`), la réduit (jamais
+    d'agrandissement) pour que son plus grand côté tienne dans la taille
+    demandée en gardant les proportions, et renvoie un bitmap 32 bits.
+    Fiche sans couverture (`null`), illisible ou hors plafond : échec
+    (`E_FAIL`), Windows affiche alors l'icône `.dstl` habituelle. N'exporte
+    que `DllGetClassObject`/`DllCanUnloadNow` (pas de `DllRegisterServer` :
+    l'enregistrement est fait côté Python).
+  - `DistillatThumbs.def` : exports et nom de la bibliothèque
+    (`LIBRARY DistillatThumbs`).
+  - `build_dll.bat` : compile en x64 (obligatoire pour l'Explorateur 64
+    bits) avec CRT statique (`/MT`, aucune dépendance au runtime Visual
+    C++), en localisant MSVC via `vswhere`. Fichiers intermédiaires dans
+    `%TEMP%`.
+  - `bin/DistillatThumbs.dll` : DLL compilée, **conservée dans le dépôt**
+    (choix de l'utilisateur, 2026-12-13) pour que le mode développement la
+    trouve et que `build.py` n'ait jamais besoin du compilateur C++. Déclarée
+    dans les `datas` de `distillat.spec` (et non `binaries`, pour qu'UPX ne
+    la compresse pas), au même chemin relatif `shell_thumbnail/bin/`.
+  - La miniature n'apparaît que dans les vues "Icônes moyennes" et plus
+    grandes et dans le volet de visualisation ; Windows met les miniatures en
+    cache (`thumbcache`), une couverture modifiée peut donc continuer
+    d'afficher l'ancienne image un moment.
 
 - **`app/gemini_client.py`** (coeur de la génération) : utilise le SDK
   `google-genai` (migré depuis `google-generativeai` le 2026-07-21, dépôt

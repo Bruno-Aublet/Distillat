@@ -218,14 +218,16 @@ sauvegarde JSON et/ou export PDF.
 ## Index des modules (détails dans `ARCHITECTURE.md`)
 
 - **`main.py`** : point d'entrée, migration, init langue, association de
-  fichier `.dstl`, routage d'un fichier ouvert par double-clic vers une
+  fichier `.dstl`, enregistrement du gestionnaire de miniatures `.dstl`,
+  routage d'un fichier ouvert par double-clic vers une
   instance libre ou une nouvelle instance, splash screen pendant la
   construction de `MainWindow`, lance `MainWindow`.
 - **`app/worker.py`** (`SummarizeWorker`) : extraction + appel Gemini hors
   thread UI.
 - **`app/config.py`** : emplacements de stockage persistants, profils de clé
   API nommés (keyring), `settings.json` (langue, prompts par profil, derniers
-  dossiers), migration des anciens fichiers.
+  dossiers), migration des anciens fichiers, association de fichier `.dstl`
+  et enregistrement du gestionnaire de miniatures `.dstl`.
 - **`app/instance_lock.py`** : verrous inter-instances (fichiers PID) par
   profil de clé API et par livre en cours de génération ou en attente de
   reprise sélectionné, pour l'usage à plusieurs instances de Distillat en
@@ -236,6 +238,12 @@ sauvegarde JSON et/ou export PDF.
 - **`app/pdf_parser.py`** : extraction texte/couverture PDF, découpage par
   blocs de pages.
 - **`app/cover_image.py`** : redimensionnement/recompression des couvertures.
+- **`shell_thumbnail/`** (`DistillatThumbs.dll`, C++ natif) : gestionnaire de
+  miniatures de l'Explorateur qui affiche la couverture du livre comme
+  miniature des fichiers `.dstl`, enregistré par
+  `config.ensure_dstl_thumbnail_handler()`. Fonctionnement et marche à
+  suivre pour le modifier : voir le skill `thumbnail-dll`
+  (`.claude/skills/thumbnail-dll/SKILL.md`).
 - **`app/gemini_client.py`** (coeur de la génération) : appel unique ou
   génération par lots + consolidation, gestion des erreurs API, parsing et
   réparation du JSON de sortie, prompts par défaut par langue.

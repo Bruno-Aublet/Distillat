@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.6.0] - 2026-12-13 - Miniatures des fiches dans l'Explorateur Windows
+
+- Dans l'Explorateur Windows, les fiches `.dstl` qui ont une couverture l'affichent désormais comme miniature (vues "Icônes moyennes" et plus grandes, volet de visualisation). Cette fonction est activée automatiquement au premier lancement, sans droits administrateur, et continue de fonctionner même si le dossier de Distillat est déplacé ou remplacé.
+
 ## [1.5.1] - 2026-08-24 - Gemini 4 Hydrogen par défaut, retrait des modèles dépréciés, correction de l'affichage du modèle après modification d'un profil actif
 
 - Modifier le modèle Gemini du profil de clé API actuellement actif depuis la fenêtre "Profils" ne mettait à jour le libellé du profil affiché dans l'en-tête de la fenêtre principale (nom et modèle) qu'à la fermeture complète de cette fenêtre : il se met désormais à jour immédiatement, fenêtre "Profils" encore ouverte.
