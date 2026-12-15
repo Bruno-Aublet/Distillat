@@ -8,7 +8,12 @@ from PyQt5.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
 from app import config, i18n, instance_lock
 from app.i18n import tr
-from app.main_window import LEGACY_REPORT_EXTENSION, REPORT_EXTENSION, MainWindow
+from app.main_window import (
+    LEGACY_REPORT_EXTENSION,
+    REPORT_EXTENSION,
+    MainWindow,
+    warn_if_settings_were_corrupt,
+)
 
 # Délai maximal d'attente d'une réponse "empty"/"busy" d'une instance
 # existante interrogée lors du routage d'un fichier ouvert par double-clic
@@ -117,6 +122,10 @@ def main() -> None:
     icon_path = config.get_app_icon_path()
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
+
+    # Avant le routage ci-dessous, après lequel ce process peut s'arrêter sans
+    # jamais afficher de fenêtre : l'avertissement serait alors perdu.
+    warn_if_settings_were_corrupt()
 
     report_path = _detect_report_argument()
     if report_path is not None:

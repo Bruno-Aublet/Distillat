@@ -24,7 +24,7 @@ confidentiels.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) (le fichier
 `.zip` à télécharger se trouve tout en bas de la page de la release).
 
-**Version 1.6.0**
+**Version 1.6.1**
 
 Application Windows avec interface PyQt5 pour générer une fiche de lecture
 complète (résumés, personnages, analyse) à partir d'un livre EPUB ou PDF, via
@@ -75,7 +75,8 @@ qualité littéraire d'une intrigue originale.
    en un seul appel à l'API Gemini ou, pour un livre volumineux, en
    plusieurs appels successifs (résumé par lots de chapitres puis fusion
    finale). Si un échec survient en cours de route (quota atteint, réponse
-   Gemini illisible...), le travail déjà accompli est conservé : redéposer
+   Gemini illisible, coupure de connexion...) ou si l'application est fermée
+   pendant la génération, les lots déjà résumés sont conservés : redéposer
    le même fichier et recliquer sur **Résumer** reprend directement là où le
    traitement s'était arrêté. Un ou plusieurs livres peuvent ainsi rester en
    attente de reprise ; le bouton **Reprises en attente** à côté de
@@ -172,9 +173,10 @@ ajustez-les si besoin via le bouton **Limites de quota** de l'application.
 Chaque profil et chaque modèle a ses propres compteurs et limites, sans
 jamais mélanger leur consommation.
 
-Si le profil actif utilise un modèle différent du modèle par défaut actuel,
-son libellé dans l'en-tête de la fenêtre principale s'affiche en orange, avec
-une info-bulle indiquant qu'un modèle plus récent est disponible.
+Le libellé du profil actif, dans l'en-tête de la fenêtre principale, s'affiche
+en vert s'il utilise le modèle par défaut actuel, et en orange s'il en utilise
+un autre, avec une info-bulle indiquant qu'un modèle plus récent est
+disponible.
 
 Avec seulement 20 requêtes par jour, le quota quotidien est le facteur le
 plus limitant : chaque livre consomme au minimum 1 requête (génération),
@@ -321,7 +323,7 @@ its services - avoid submitting sensitive or confidential documents.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) page (the
 `.zip` file to download is at the bottom of the release page).
 
-**Version 1.6.0**
+**Version 1.6.1**
 
 Windows application with a PyQt5 interface to generate a complete reading
 report (summaries, characters, analysis) from an EPUB or PDF book, via the
@@ -371,7 +373,8 @@ quality of an original plot.
    a single call to the Gemini API or, for a large book, in several
    successive calls (chapter-batch summaries followed by a final merge). If
    a failure occurs along the way (quota reached, unreadable Gemini
-   response...), the work already done is kept: dropping the same file
+   response, lost connection...) or the application is closed during
+   generation, the batches already summarized are kept: dropping the same file
    again and clicking **Summarize** again resumes exactly where processing
    had stopped. One or more books can remain waiting to be resumed this
    way; the **Pending resumes** button next to **Summarize** lets you find
@@ -464,9 +467,9 @@ adjust them if needed via the **Quota limits** button in the application.
 Each profile and each model has its own counters and limits, never mixing
 their consumption.
 
-If the active profile uses a model other than the current default one, its
-label in the main window's header is shown in orange, with a tooltip
-indicating that a newer model is available.
+The active profile's label, in the main window's header, is shown in green if
+it uses the current default model, and in orange if it uses another one, with a
+tooltip indicating that a newer model is available.
 
 With only 20 requests per day, the daily quota is the most limiting factor:
 each book consumes at least 1 request (generation), more if the book is

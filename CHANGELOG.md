@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.6.1] - 2026-12-15 - Génération par lots plus sûre, texte des fiches préservé, protection du fichier de réglages
+
+- Une coupure de connexion pendant la génération d'un livre traité en plusieurs lots ne fait plus perdre les lots déjà résumés : la génération peut être reprise, et un message clair remplace l'erreur technique.
+- La progression d'un livre traité en plusieurs lots est désormais sauvegardée après chaque lot : fermer l'application en cours de génération (ou un plantage) ne fait plus perdre les lots déjà résumés.
+- Enregistrer ou exporter une fiche ne modifie plus son texte : les tirets de dialogue, les nombres en début de ligne (ex. "1984. "), les astérisques et les espaces insécables pouvaient disparaître, même sans aucune modification de la fiche.
+- Un fichier de réglages corrompu ou momentanément inaccessible n'est plus écrasé, ce qui effaçait la liste des profils de clé API, et un conflit d'accès à ce fichier ne risque plus de fermer l'application.
+- Génération par lots : si Gemini omet un chapitre, les résumés des chapitres suivants ne sont plus décalés, et un avertissement liste les chapitres sans résumé à la fin de la génération.
+- L'export PDF n'échoue plus lorsque la description d'un personnage dépasse une page.
+- Export PDF : les descriptions des personnages ne dépassent plus légèrement dans la marge de droite.
+- Livres PDF : les titres "Pages X-Y" indiquent désormais les vrais numéros de page, même si le livre contient des pages sans texte, et un PDF protégé par mot de passe est signalé par un message clair.
+- Livres EPUB : les couvertures intégrées sous forme d'image SVG sont désormais reconnues.
+- Livres EPUB : la couverture désignée par les métadonnées du livre est désormais reconnue, au lieu d'être cherchée seulement d'après le nom des images.
+- Livres EPUB : le texte placé au tout début d'une page, hors de tout paragraphe, n'est plus ignoré.
+- Livres EPUB : un livre dont la table des matières est vide ne provoque plus d'erreur à l'ouverture.
+- Le sélecteur de langue est désactivé pendant une génération, pour éviter une fiche rédigée en deux langues.
+- La mention "Aucun résumé détaillé" n'est plus enregistrée dans la fiche comme s'il s'agissait de son contenu, et un champ laissé vide par Gemini n'affiche plus "None".
+- Messages d'erreur plus justes lorsque la réponse de Gemini atteint sa limite de taille, ou lorsqu'un prompt personnalisé contient une accolade mal placée.
+- Un plantage ou une coupure pendant l'enregistrement d'une fiche n'abîme plus la version déjà enregistrée.
+- Si le fichier de réglages est illisible, un message l'indique désormais et précise où l'ancien fichier a été conservé.
+- Plusieurs fenêtres de Distillat ouvertes en même temps ne peuvent plus utiliser le même profil de clé API ni générer la fiche du même livre, ce qui pouvait arriver si elles le demandaient au même instant.
+- Dans l'en-tête de la fenêtre principale, le profil actif s'affiche désormais en vert lorsqu'il utilise le modèle Gemini par défaut (il reste en orange avec un autre modèle).
+- Suppression du code, devenu inutilisé, qui gérait la clé API unique des versions 1.2.3 et antérieures : sans effet sur les profils de clé API actuels.
+
 ## [1.6.0] - 2026-12-13 - Miniatures des fiches dans l'Explorateur Windows
 
 - Dans l'Explorateur Windows, les fiches `.dstl` qui ont une couverture l'affichent désormais comme miniature (vues "Icônes moyennes" et plus grandes, volet de visualisation). Cette fonction est activée automatiquement au premier lancement, sans droits administrateur, et continue de fonctionner même si le dossier de Distillat est déplacé ou remplacé.

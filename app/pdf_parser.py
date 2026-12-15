@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 from pypdf import PdfReader
+from pypdf.errors import FileNotDecryptedError
 
 from app.cover_image import shrink_cover_image
 from app.epub_parser import Chapter, BookContent
@@ -51,8 +52,13 @@ def parse_pdf(file_path: str) -> BookContent:
     pages pour permettre le même traitement par lots que pour un EPUB volumineux."""
     reader = PdfReader(file_path)
 
-    pages_text = [page.extract_text() or "" for page in reader.pages]
-    pages_text = [t for t in pages_text if t.strip()]
+    try:
+        extracted = [page.extract_text() or "" for page in reader.pages]
+    except FileNotDecryptedError as exc:
+        raise ValueError(tr("pdf_parser.password_protected")) from exc
+    # Numéro réel conservé avec chaque page : les pages sans texte (images,
+    # pages blanches) sont écartées sans décaler la numérotation des suivantes.
+    pages_text = [(number, text) for number, text in enumerate(extracted, start=1) if text.strip()]
 
     if not pages_text:
         raise ValueError(tr("pdf_parser.no_text_extracted"))
@@ -60,14 +66,14 @@ def parse_pdf(file_path: str) -> BookContent:
     chapters: list[Chapter] = []
     for start in range(0, len(pages_text), PAGES_PER_CHAPTER):
         block = pages_text[start : start + PAGES_PER_CHAPTER]
-        first_page = start + 1
-        last_page = start + len(block)
+        first_page = block[0][0]
+        last_page = block[-1][0]
         title = (
             tr("pdf_parser.page_range_title", first_page=first_page, last_page=last_page)
             if len(block) > 1
             else tr("pdf_parser.single_page_title", page=first_page)
         )
-        chapters.append(Chapter(title=title, text="\n\n".join(block)))
+        chapters.append(Chapter(title=title, text="\n\n".join(text for _, text in block)))
 
     full_text = "\n\n".join(f"## {chapter.title}\n\n{chapter.text}" for chapter in chapters)
 

@@ -15,8 +15,11 @@ indépendant du profil : une instance sans profil actif (aucun profil libre,
 ou aucun profil encore créé) ne détient aucun verrou de profil, donc serait
 invisible à un comptage basé uniquement dessus."""
 import json
+import msvcrt
 import os
 import platform
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import psutil
@@ -42,6 +45,53 @@ _ACQUIRE_MAX_ATTEMPTS = 5
 # renvoie un flottant en secondes stable pour un processus donné, la tolérance
 # n'absorbe que d'éventuels arrondis de sérialisation JSON.
 _CREATE_TIME_TOLERANCE_SECONDS = 1.0
+
+
+# Fichier dédié à _exclusive_access() : jamais lu, seul son octet 0 est
+# verrouillé. Attente par petits pas (et non msvcrt.LK_LOCK, qui ne réessaie
+# qu'une fois par seconde) : le thread d'interface prend aussi ces verrous.
+_ACCESS_LOCK_FILENAME = ".acquire.lock"
+_ACCESS_RETRY_DELAY_SECONDS = 0.01
+_ACCESS_TIMEOUT_SECONDS = 5.0
+
+
+@contextmanager
+def _exclusive_access():
+    """Une seule instance à la fois dans la prise ou le relâchement d'un
+    verrou. Sans cela, une instance qui lisait un verrou au moment où une autre
+    le créait le voyait vide (ou encore orphelin), le supprimait et prenait sa
+    place : les deux s'en croyaient propriétaires (course fermée le
+    2026-12-15). Libéré par Windows si l'instance plante. Best-effort comme
+    config._settings_lock() : si l'accès exclusif reste impossible, on
+    continue sans."""
+    handle = None
+    locked = False
+    deadline = time.monotonic() + _ACCESS_TIMEOUT_SECONDS
+    try:
+        handle = open(config.get_settings_dir() / _ACCESS_LOCK_FILENAME, "a")
+        handle.seek(0)
+        while not locked:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+            except OSError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(_ACCESS_RETRY_DELAY_SECONDS)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if handle is not None:
+            try:
+                if locked:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            finally:
+                handle.close()
 
 
 def _lock_path(profile_id: str) -> Path:
@@ -150,7 +200,14 @@ def _acquire_lock(lock_path: Path) -> bool:
     même profil (course fermée le 2026-07-22). Échoue aussi (False) si le
     fichier de verrou ne peut pas être réellement écrit sur disque :
     retourner True sans verrou posé serait une fausse possession
-    silencieuse, invisible des autres instances."""
+    silencieuse, invisible des autres instances. L'ensemble se fait sous
+    _exclusive_access() : la création atomique seule n'empêchait pas de
+    supprimer par erreur le verrou qu'une autre instance venait de créer."""
+    with _exclusive_access():
+        return _acquire_lock_exclusively(lock_path)
+
+
+def _acquire_lock_exclusively(lock_path: Path) -> bool:
     for _ in range(_ACQUIRE_MAX_ATTEMPTS):
         existing = _read_lock_file(lock_path)
         if existing is not None:
@@ -158,21 +215,27 @@ def _acquire_lock(lock_path: Path) -> bool:
                 return True
             if _owner_is_alive(existing):
                 return False
-        if lock_path.exists():
-            # Verrou orphelin (propriétaire mort) ou fichier illisible : le
-            # retirer pour laisser place à la création exclusive ci-dessous.
-            # Si plusieurs instances le retirent en même temps, une seule
-            # gagnera de toute façon la création atomique qui suit.
-            try:
-                lock_path.unlink(missing_ok=True)
-            except OSError:
-                return False
+        # Verrou orphelin (propriétaire mort) ou fichier illisible : le
+        # retirer pour laisser place à la création exclusive ci-dessous.
+        if not _remove_lock_file(lock_path):
+            return False
         if _try_create_lock_file(lock_path):
             return True
         # Une autre instance a créé le verrou entre notre lecture et notre
         # tentative de création : reboucler pour examiner ce nouveau
         # propriétaire plutôt que de conclure tout de suite.
     return False
+
+
+def _remove_lock_file(lock_path: Path) -> bool:
+    """Windows refuse de supprimer un fichier qu'une autre instance est en
+    train de lire (_is_locked_elsewhere(), appelée en boucle par l'interface) :
+    réessayer, sinon un verrou relâché resterait pris jusqu'à la fermeture."""
+    try:
+        config._retry_on_permission_error(lambda: lock_path.unlink(missing_ok=True))
+        return True
+    except OSError:
+        return False
 
 
 def _is_locked_elsewhere(lock_path: Path) -> bool:
@@ -196,13 +259,10 @@ def _release_lock(lock_path: Path) -> None:
     """Ne supprime le verrou que s'il appartient bien au processus courant,
     pour ne jamais effacer par erreur le verrou d'une autre instance qui
     l'aurait entre-temps repris après un crash de la nôtre."""
-    existing = _read_lock_file(lock_path)
-    if existing is None or existing.get("pid") != os.getpid():
-        return
-    try:
-        lock_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    with _exclusive_access():
+        existing = _read_lock_file(lock_path)
+        if existing is not None and existing.get("pid") == os.getpid():
+            _remove_lock_file(lock_path)
 
 
 def acquire_profile_lock(profile_id: str) -> bool:

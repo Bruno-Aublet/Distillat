@@ -11,6 +11,8 @@ from pathlib import Path
 
 from send2trash import send2trash
 
+from app import config
+
 _RESUME_FILENAME_PREFIX = ".generation_resume_"
 _RESUME_FILENAME_SUFFIX = ".json"
 # Nom fixe utilisé avant l'introduction d'un fichier par livre (un seul livre
@@ -30,7 +32,8 @@ _LEGACY_DEFAULT_MODEL = "gemini-3.5-flash"
 class ResumeState:
     book_path: str
     book_hash: str
-    chapter_summaries: list[tuple[str, str]]
+    # Résumé None (null en JSON) : chapitre omis par Gemini dans sa réponse.
+    chapter_summaries: list[tuple[str, str | None]]
     batches_done: int
     batches_total: int
     model: str = _LEGACY_DEFAULT_MODEL
@@ -51,8 +54,12 @@ def _resume_path(settings_dir: Path, book_hash: str) -> Path:
 
 
 def save_resume_state(settings_dir: Path, state: ResumeState) -> None:
+    """Appelée après chaque lot réussi, donc potentiellement interrompue en
+    pleine écriture (fermeture de l'application) : l'écriture atomique garantit
+    que l'état du lot précédent reste alors intact."""
     try:
-        _resume_path(settings_dir, state.book_hash).write_text(
+        config.atomic_write_text(
+            _resume_path(settings_dir, state.book_hash),
             json.dumps(
                 {
                     "book_path": state.book_path,
@@ -65,7 +72,6 @@ def save_resume_state(settings_dir: Path, state: ResumeState) -> None:
                 },
                 ensure_ascii=False,
             ),
-            encoding="utf-8",
         )
     except OSError:
         pass

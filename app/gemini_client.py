@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+import httpx
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
@@ -107,6 +108,8 @@ def get_model_info(model_name: str) -> ModelInfo:
 
 ProgressCallback = Callable[[int, int, str], None]
 QuotaCallback = Callable[[QuotaSnapshot], None]
+# (résumés de chapitres obtenus jusqu'ici, lots faits, lots au total, tokens du texte intégral)
+BatchDoneCallback = Callable[[list[tuple[str, str | None]], int, int, int], None]
 
 
 class GeminiError(Exception):
@@ -131,7 +134,7 @@ class PartialGenerationError(GeminiError):
     def __init__(
         self,
         message: str,
-        chapter_summaries: list[tuple[str, str]],
+        chapter_summaries: list[tuple[str, str | None]],
         batches_done: int,
         batches_total: int,
         token_count: int,
@@ -236,6 +239,10 @@ def _friendly_error_message(exc: Exception) -> tuple[str, str | None]:
             return tr("gemini_errors.invalid_api_key"), None
         status_part = f" ({tr('gemini_errors.error_code', code=code)})" if code else ""
         return tr("gemini_errors.generic_api_error", status_part=status_part, error=exc), None
+    if isinstance(exc, httpx.HTTPError):
+        # Connexion coupée, délai dépassé... : google-genai laisse remonter
+        # telles quelles les exceptions de httpx, hors de genai_errors.APIError.
+        return tr("gemini_errors.network_error", error=str(exc) or type(exc).__name__), None
     return tr("gemini_errors.generic_api_error", status_part="", error=exc), None
 
 
@@ -306,6 +313,9 @@ def count_tokens(text: str, context_label: str = "", model: str = MODEL_NAME) ->
             f"count_tokens ECHEC contexte={context_label} {type(exc).__name__}: {_one_line(exc)} "
             f"duree={time.monotonic() - start:.1f}s"
         )
+        if isinstance(exc, (genai_errors.APIError, httpx.HTTPError)):
+            message, error_kind = _friendly_error_message(exc)
+            raise GeminiError(message, error_kind=error_kind) from exc
         raise
     _api_call_totals["count_tokens_total_tokens"] += result.total_tokens
     _log_api_call(
@@ -594,6 +604,11 @@ def _call_gemini(
                     raise GeminiError(
                         tr("gemini_errors.blocked_by_safety_filters"), error_kind="content_blocked"
                     )
+                # Limite de longueur atteinte sans aucun texte produit (tout
+                # le budget de sortie consommé par la réflexion du modèle) :
+                # pas un blocage de contenu, un nouvel essai peut aboutir.
+                if finish_reason == "MAX_TOKENS":
+                    raise GeminiError(tr("gemini_errors.truncated_response"))
                 if finish_reason not in (None, "STOP"):
                     raise GeminiError(
                         tr("gemini_errors.blocked_by_safety_filters"), error_kind="content_blocked"
@@ -602,6 +617,21 @@ def _call_gemini(
             return text, finish_reason
         except genai_errors.APIError as exc:
             snapshot = quota_tracker.record_call(input_tokens=estimated_input_tokens, output_tokens=0)
+            _log_api_call(
+                f"generate_content ECHEC contexte={context_label} {type(exc).__name__}: {_one_line(exc)} "
+                f"duree={time.monotonic() - start:.1f}s requetes_jour={snapshot.requests_today}"
+            )
+            message, error_kind = _friendly_error_message(exc)
+            raise GeminiError(message, error_kind=error_kind) from exc
+        except httpx.HTTPError as exc:
+            # Une connexion jamais établie n'a pas pu atteindre Google : rien
+            # à décompter. Dans les autres cas (coupure ou délai dépassé
+            # pendant l'attente de la réponse), la requête est partie et a
+            # très probablement été comptabilisée, comme pour une APIError.
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                snapshot = quota_tracker.snapshot()
+            else:
+                snapshot = quota_tracker.record_call(input_tokens=estimated_input_tokens, output_tokens=0)
             _log_api_call(
                 f"generate_content ECHEC contexte={context_label} {type(exc).__name__}: {_one_line(exc)} "
                 f"duree={time.monotonic() - start:.1f}s requetes_jour={snapshot.requests_today}"
@@ -992,6 +1022,10 @@ def _format_prompt_template(template: str, prompt_label: str, **kwargs: str) -> 
         return template.format(**kwargs)
     except KeyError as exc:
         raise GeminiError(tr("gemini_errors.invalid_prompt_placeholder", prompt_label=prompt_label, error=exc)) from exc
+    except (ValueError, IndexError, AttributeError) as exc:
+        # Accolade isolée ("}"), paire vide ("{}")... : erreur de format()
+        # distincte d'un repère mal orthographié.
+        raise GeminiError(tr("gemini_errors.invalid_prompt_braces", prompt_label=prompt_label)) from exc
 
 
 def _full_report_prompt(content: BookContent, use_custom_prompts: bool, profile_id: str | None) -> str:
@@ -1038,7 +1072,7 @@ def _chapter_summary_prompt(
 def _consolidation_prompt(
     book_title: str,
     author: str,
-    chapter_summaries: list[tuple[str, str]],
+    chapter_summaries: list[tuple[str, str | None]],
     use_custom_prompts: bool,
     profile_id: str | None,
 ) -> str:
@@ -1356,16 +1390,18 @@ def _normalize_dashes(text: str) -> str:
     return text.replace("—", "-").replace("–", "-")
 
 
-def _parse_characters_list(data: list) -> list[Character]:
-    """Ignore silencieusement une entrée qui n'est pas de la forme attendue
-    (dict avec name/description) : le mode JSON natif de Gemini garantit une
+def _parse_characters_list(data: object) -> list[Character]:
+    """Ignore silencieusement une liste absente (null) ou une entrée qui n'est
+    pas de la forme attendue (dict avec name/description) : le mode JSON natif de Gemini garantit une
     syntaxe JSON valide, pas le respect du schéma demandé dans le prompt."""
     characters: list[Character] = []
+    if not isinstance(data, list):
+        return characters
     for item in data:
         if not isinstance(item, dict):
             continue
-        name = _normalize_dashes(item.get("name", "").strip())
-        description = _normalize_dashes(item.get("description", "").strip())
+        name = _normalize_dashes(str(item.get("name") or "").strip())
+        description = _normalize_dashes(str(item.get("description") or "").strip())
         if name and description:
             characters.append(Character(name=name, description=description))
     return characters
@@ -1406,7 +1442,7 @@ def _leftover_has_richer_fields(
     if not isinstance(extra, dict):
         return False
     extra_has_characters = bool(_parse_characters_list(extra.get("characters", [])))
-    extra_has_analysis = bool(str(extra.get("analysis", "")).strip())
+    extra_has_analysis = bool(str(extra.get("analysis") or "").strip())
     return (not characters and extra_has_characters) or (not analysis and extra_has_analysis)
 
 
@@ -1463,9 +1499,10 @@ def _parse_full_report_json(
         # technique brute ("'list' object has no attribute 'get'").
         raise GeminiError(tr("gemini_errors.unexpected_response_shape"))
 
-    summary = _normalize_dashes(str(data.get("summary", "")).strip())
-    detailed_summary = _normalize_dashes(str(data.get("detailed_summary", "")).strip())
-    analysis = _normalize_dashes(str(data.get("analysis", "")).strip())
+    # `or ""` : un champ renvoyé à null donnerait sinon le texte "None".
+    summary = _normalize_dashes(str(data.get("summary") or "").strip())
+    detailed_summary = _normalize_dashes(str(data.get("detailed_summary") or "").strip())
+    analysis = _normalize_dashes(str(data.get("analysis") or "").strip())
     characters = _parse_characters_list(data.get("characters", []))
 
     if leftover and _leftover_has_richer_fields(stripped_text, end_index, leftover, characters, analysis):
@@ -1479,24 +1516,67 @@ def _parse_full_report_json(
     return summary, detailed_summary, characters, analysis, leftover, missing_fields
 
 
+def _normalize_title(title: object) -> str:
+    return " ".join(_normalize_dashes(str(title or "")).casefold().split())
+
+
+def _match_summaries_by_title(raw_summaries: list, batch: list[Chapter]) -> list | None:
+    """Réaligne les entrées renvoyées par Gemini sur les chapitres du lot
+    d'après leur titre, dans l'ordre (des chapitres peuvent porter le même
+    titre). Retourne une liste de la longueur du lot, None à la place de chaque
+    chapitre sans entrée, ou None si une entrée n'a pas pu être rattachée."""
+    aligned: list = [None] * len(batch)
+    next_index = 0
+    for entry in raw_summaries:
+        title = _normalize_title(entry.get("title")) if isinstance(entry, dict) else ""
+        for index in range(next_index, len(batch)):
+            if title and _normalize_title(batch[index].title) == title:
+                aligned[index] = entry
+                next_index = index + 1
+                break
+        else:
+            return None
+    return aligned
+
+
 def _parse_chapter_summaries_batch_json(
     raw_text: str, batch: list[Chapter], finish_reason: str | None = None
-) -> tuple[list[tuple[str, str]], str]:
+) -> tuple[list[tuple[str, str | None]], str]:
     """Parse la réponse d'un lot de résumés de chapitre. Associe chaque résumé
     au titre du chapitre correspondant dans `batch` par position (et non par
     correspondance exacte du titre renvoyé par Gemini, qui peut légèrement
     différer de l'original) : le nombre d'entrées attendu est connu à
     l'avance, contrairement au cas des personnages où Gemini choisit lui-même
-    combien d'entrées produire."""
-    data, leftover, _stripped_text, _end_index = _parse_json_object(raw_text, "chapter_summary_batch", finish_reason)
-    raw_summaries = data.get("chapter_summaries", [])
+    combien d'entrées produire.
 
-    summaries: list[tuple[str, str]] = []
+    Si ce nombre n'est pas respecté, la position n'est plus fiable (une entrée
+    omise au milieu décale toutes les suivantes) : les titres sont alors
+    utilisés pour réaligner, avec repli sur la position si l'un d'eux n'est pas
+    reconnu. Un chapitre sans aucune entrée reçoit un résumé None (et non "",
+    réservé à un chapitre que Gemini a traité en le jugeant sans contenu),
+    conservé tel quel dans l'état de reprise (null en JSON), pour être signalé
+    à l'utilisateur en fin de génération (BookReport.missing_chapters)."""
+    data, leftover, _stripped_text, _end_index = _parse_json_object(raw_text, "chapter_summary_batch", finish_reason)
+    raw_summaries = data.get("chapter_summaries", []) if isinstance(data, dict) else None
+    if not isinstance(raw_summaries, list):
+        raise GeminiError(tr("gemini_errors.unexpected_response_shape"))
+
+    entries = raw_summaries
+    if len(raw_summaries) != len(batch):
+        _log_api_call(f"chapter_summaries nombre_inattendu recus={len(raw_summaries)} attendus={len(batch)}")
+        entries = _match_summaries_by_title(raw_summaries, batch) or raw_summaries
+
+    summaries: list[tuple[str, str | None]] = []
     for i, chapter in enumerate(batch):
-        if i < len(raw_summaries) and isinstance(raw_summaries[i], dict):
-            summary = _normalize_dashes(str(raw_summaries[i].get("summary", "")).strip())
-        else:
-            summary = ""
+        # Entrées surnuméraires non rattachables : jointes au dernier
+        # chapitre plutôt que jetées silencieusement.
+        chapter_entries = entries[i:] if i == len(batch) - 1 else entries[i : i + 1]
+        texts = [
+            _normalize_dashes(str(entry.get("summary") or "").strip())
+            for entry in chapter_entries
+            if isinstance(entry, dict)
+        ]
+        summary = "\n\n".join(text for text in texts if text) if texts else None
         # Un résumé vide est toléré (pas d'erreur) : certains chapitres n'ont
         # aucun contenu narratif à résumer (page "Du même auteur", mentions
         # légales...), Gemini renvoie alors légitimement un résumé vide pour
@@ -1514,10 +1594,11 @@ def generate_book_report(
     on_quota_update: QuotaCallback | None = None,
     use_custom_prompts: bool = True,
     profile_id: str | None = None,
-    resume_chapter_summaries: list[tuple[str, str]] | None = None,
+    resume_chapter_summaries: list[tuple[str, str | None]] | None = None,
     resume_batches_done: int = 0,
     resume_token_count: int = 0,
     model: str = MODEL_NAME,
+    on_batch_done: BatchDoneCallback | None = None,
 ) -> BookReport:
     """Génère à la suite le résumé, les fiches personnages et l'analyse littéraire
     du livre. Le résumé est produit directement si le livre tient dans une seule
@@ -1529,6 +1610,11 @@ def generate_book_report(
     succès : ignorés si le livre tient en une seule requête. resume_token_count
     évite de recompter les tokens du texte intégral (calcul local, sans appel
     API) si déjà connu d'une reprise précédente : 0 s'il doit être recalculé.
+
+    on_batch_done est appelé après chaque lot résumé avec succès, pour que
+    l'appelant puisse sauvegarder aussitôt ce travail : une fermeture ou un
+    plantage de l'application ne passe par aucune exception, donc jamais par
+    PartialGenerationError.
 
     Enveloppe de journalisation autour de _generate_book_report_impl : les
     marqueurs DEBUT/FIN/ECHEC du journal d'appels API délimitent chaque
@@ -1559,6 +1645,7 @@ def generate_book_report(
             resume_batches_done=resume_batches_done,
             resume_token_count=resume_token_count,
             model=model,
+            on_batch_done=on_batch_done,
         )
     except Exception:
         _log_api_call(
@@ -1582,10 +1669,11 @@ def _generate_book_report_impl(
     on_quota_update: QuotaCallback | None = None,
     use_custom_prompts: bool = True,
     profile_id: str | None = None,
-    resume_chapter_summaries: list[tuple[str, str]] | None = None,
+    resume_chapter_summaries: list[tuple[str, str | None]] | None = None,
     resume_batches_done: int = 0,
     resume_token_count: int = 0,
     model: str = MODEL_NAME,
+    on_batch_done: BatchDoneCallback | None = None,
 ) -> BookReport:
     def report(done: int, total: int, message: str) -> None:
         if on_progress:
@@ -1612,6 +1700,7 @@ def _generate_book_report_impl(
         report(0, 1, tr("gemini_progress.counting_tokens"))
         token_count = count_tokens(content.full_text, "texte_integral", model=model)
     leftovers: list[str] = []
+    missing_chapters: list[str] = []
 
     if token_count <= get_model_info(model).max_tokens_per_request:
         # Cas le plus courant : le texte tient sous la limite de débit par minute
@@ -1697,7 +1786,7 @@ def _generate_book_report_impl(
             ),
         )
 
-        chapter_summaries: list[tuple[str, str]] = list(resume_chapter_summaries or [])
+        chapter_summaries: list[tuple[str, str | None]] = list(resume_chapter_summaries or [])
         start_index = min(resume_batches_done, len(batches))
         for i, (batch, batch_tokens) in enumerate(batches[start_index:], start=start_index + 1):
             report(i - 1, total_steps, tr("gemini_progress.summarizing_batch", current=i, total=len(batches)))
@@ -1724,6 +1813,8 @@ def _generate_book_report_impl(
             if leftover:
                 leftovers.append(leftover)
             chapter_summaries.extend(batch_summaries)
+            if on_batch_done:
+                on_batch_done(list(chapter_summaries), i, len(batches), token_count)
             report(i, total_steps, tr("gemini_progress.batch_summarized", current=i, total=len(batches)))
 
         report(len(batches), total_steps, tr("gemini_progress.merging_summaries"))
@@ -1753,6 +1844,7 @@ def _generate_book_report_impl(
 
         was_split = True
         chapter_count = len(content.chapters)
+        missing_chapters = [title for title, summary in chapter_summaries if summary is None]
 
     report(1, 1, tr("gemini_progress.done"))
 
@@ -1768,5 +1860,6 @@ def _generate_book_report_impl(
         was_split=was_split,
         chapter_count=chapter_count,
         missing_fields=missing_fields,
+        missing_chapters=missing_chapters,
         ai_model=model,
     )

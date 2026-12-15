@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import config
 from app.cover_image import shrink_cover_image
 from app.i18n import tr
 
@@ -76,6 +77,9 @@ class BookReport:
     # main_window._on_finished_ok), jamais persisté ni rechargé, puisque la
     # fiche elle-même (vide ou complétée depuis) fait foi une fois sauvegardée.
     missing_fields: list[str] = field(default_factory=list)
+    # Titres des chapitres que Gemini a omis dans ses résumés par lots, donc
+    # absents de la fiche : même usage que missing_fields, jamais persisté.
+    missing_chapters: list[str] = field(default_factory=list)
     # Nom du modèle Gemini ayant généré cette fiche (ex: "gemini-2.5-flash"),
     # mention de transparence sur l'origine IA du contenu (jamais présentée
     # comme une certification légale). Chaîne vide pour une fiche antérieure
@@ -144,7 +148,9 @@ class BookReport:
         return True
 
     def save(self, path: Path) -> None:
-        path.write_text(self.to_json(), encoding="utf-8")
+        """Écriture atomique : un plantage ou une coupure pendant
+        l'enregistrement laisse intacte la fiche déjà présente sous ce nom."""
+        config.atomic_write_text(path, self.to_json())
 
     @staticmethod
     def load(path: Path) -> "BookReport":

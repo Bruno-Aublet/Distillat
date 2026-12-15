@@ -82,7 +82,10 @@ def load_custom_prompts(language: str, profile_id: str) -> dict[str, str]:
     pour ce profil et cette langue, ou réinitialisé) ne figurent pas dans le
     résultat : à l'appelant d'utiliser le prompt par défaut de cette langue
     dans ce cas."""
-    _migrate_legacy_global_prompts_to_profile(profile_id)
+    try:
+        _migrate_legacy_global_prompts_to_profile(profile_id)
+    except OSError:
+        pass  # settings.json inaccessible : migration retentée à la prochaine lecture.
     by_profile = config.load_settings().get("prompts_by_profile", {})
     if not isinstance(by_profile, dict):
         return {}

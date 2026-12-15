@@ -59,8 +59,15 @@ class BookContent:
 
 
 def _html_to_text(html_content: bytes | str) -> str:
+    if isinstance(html_content, bytes):
+        # UTF-8 d'abord : sans encodage déclaré, BeautifulSoup le devinerait,
+        # parfois à tort. Sinon, il se fie à l'encodage déclaré par la page.
+        try:
+            html_content = html_content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
     soup = BeautifulSoup(html_content, "html.parser")
-    for tag in soup(["script", "style"]):
+    for tag in soup(["script", "style"]) + soup.select("head > title"):
         tag.decompose()
     text = soup.get_text(separator="\n")
     lines = [line.strip() for line in text.splitlines()]
@@ -89,11 +96,17 @@ def _first_image_in_document(book: epub.EpubBook, document: epub.EpubItem) -> by
     racine de l'EPUB ni à l'id du manifest), d'où la résolution via
     posixpath.normpath avant de chercher l'item correspondant."""
     soup = BeautifulSoup(document.get_content(), "html.parser")
-    img_tag = soup.find("img", src=True) or soup.find("image", href=True)
+    # html.parser garde le préfixe de l'attribut : xlink:href (SVG 1.1, forme
+    # la plus courante dans les EPUB) est distinct de href (SVG 2).
+    img_tag = (
+        soup.find("img", src=True)
+        or soup.find("image", href=True)
+        or soup.find("image", attrs={"xlink:href": True})
+    )
     if img_tag is None:
         return None
 
-    src = img_tag.get("src") or img_tag.get("href")
+    src = img_tag.get("src") or img_tag.get("href") or img_tag.get("xlink:href")
     if not src or src.startswith(("http://", "https://", "data:")):
         return None
 
@@ -118,11 +131,13 @@ def _find_cover_image_bytes(book: epub.EpubBook) -> bytes | None:
     for item in book.get_items_of_type(ebooklib.ITEM_COVER):
         return item.get_content()
 
-    for name, value in book.get_metadata("OPF", "cover"):
-        cover_id = value.get("content") if isinstance(value, dict) else None
-        if cover_id:
-            item = book.get_item_with_id(cover_id)
-            if item is not None:
+    # ebooklib range cette balise sous "meta" (et non "cover") dès que l'OPF
+    # déclare son espace de noms, ce que font tous les EPUB normaux.
+    for _, attributes in book.get_metadata("OPF", "meta") + book.get_metadata("OPF", "cover"):
+        if attributes.get("name") == "cover" and attributes.get("content"):
+            item = book.get_item_with_id(attributes["content"])
+            # Désigne parfois à tort la page de couverture au lieu de l'image.
+            if item is not None and item.get_type() == ebooklib.ITEM_IMAGE:
                 return item.get_content()
 
     for item in book.get_items_of_type(ebooklib.ITEM_IMAGE):
@@ -176,7 +191,8 @@ def _build_toc_map(book: epub.EpubBook) -> dict[str, str]:
                 href = item.href.split("#")[0]
                 toc_map.setdefault(href, item.title)
 
-    walk(book.toc)
+    # Table des matières vide : ebooklib renvoie un Link seul au lieu d'une liste.
+    walk(book.toc if isinstance(book.toc, (list, tuple)) else [])
     return toc_map
 
 
@@ -210,7 +226,9 @@ def parse_epub(file_path: str) -> BookContent:
         if isinstance(item, epub.EpubNav) or "nav" in (item.properties or []):
             continue
 
-        text = _html_to_text(item.get_content())
+        # item.content (page d'origine) et non get_content(), qui la reconstruit
+        # en perdant le texte placé avant la première balise de <body>.
+        text = _html_to_text(item.content)
         if not text.strip():
             continue
 

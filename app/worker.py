@@ -89,11 +89,34 @@ class SummarizeWorker(QThread):
             # terme, pour ne jamais mélanger dans une même fiche des résumés
             # de chapitres produits par deux modèles différents (2026-07-22).
             effective_model = self.model
-            if self.resume_state is not None and self.resume_state.book_hash == book_hash:
+            if self.resume_state is not None and self.resume_state.book_hash != book_hash:
+                # La fenêtre principale cherche l'état par chemin de fichier :
+                # si le texte extrait a changé depuis (fichier modifié, ou
+                # extraction améliorée par une nouvelle version), elle peut
+                # trouver un état périmé alors qu'un état plus récent existe
+                # pour le texte actuel.
+                self.resume_state = generation_resume.load_resume_state(settings_dir, book_hash)
+            if self.resume_state is not None:
                 resume_summaries = self.resume_state.chapter_summaries
                 resume_batches_done = self.resume_state.batches_done
                 resume_token_count = self.resume_state.token_count
                 effective_model = self.resume_state.model
+
+            def save_progress(
+                chapter_summaries: list[tuple[str, str | None]], batches_done: int, batches_total: int, token_count: int
+            ) -> None:
+                generation_resume.save_resume_state(
+                    settings_dir,
+                    ResumeState(
+                        book_path=self.book_path,
+                        book_hash=book_hash,
+                        chapter_summaries=chapter_summaries,
+                        batches_done=batches_done,
+                        batches_total=batches_total,
+                        model=effective_model,
+                        token_count=token_count,
+                    ),
+                )
 
             result: BookReport = gemini_client.generate_book_report(
                 content,
@@ -105,22 +128,12 @@ class SummarizeWorker(QThread):
                 resume_batches_done=resume_batches_done,
                 resume_token_count=resume_token_count,
                 model=effective_model,
+                on_batch_done=save_progress,
             )
             generation_resume.clear_resume_state(settings_dir, book_hash)
             self.finished_ok.emit(result)
         except PartialGenerationError as exc:
-            generation_resume.save_resume_state(
-                settings_dir,
-                ResumeState(
-                    book_path=self.book_path,
-                    book_hash=generation_resume.compute_book_hash(content.full_text),
-                    chapter_summaries=exc.chapter_summaries,
-                    batches_done=exc.batches_done,
-                    batches_total=exc.batches_total,
-                    model=effective_model,
-                    token_count=exc.token_count,
-                ),
-            )
+            save_progress(exc.chapter_summaries, exc.batches_done, exc.batches_total, exc.token_count)
             self.failed.emit(str(exc), exc.error_kind)
         except GeminiError as exc:
             self.failed.emit(str(exc), exc.error_kind)

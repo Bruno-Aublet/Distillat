@@ -10,6 +10,7 @@ import msvcrt
 import os
 import shutil
 import sys
+import time
 import uuid
 import winreg
 from contextlib import contextmanager
@@ -20,15 +21,12 @@ from keyring.errors import KeyringError
 
 APP_FOLDER_NAME = "Distillat"
 KEYRING_SERVICE_NAME = "Distillat"
-KEYRING_USERNAME = "gemini_api_key"
 _SETTINGS_FILENAME = "settings.json"
 # Petit fichier dédié au verrou inter-processus de settings.json (voir
 # _settings_lock()) : jamais lu, seul son octet 0 est verrouillé via
 # msvcrt.locking pour sérialiser les cycles lecture-fusion-écriture entre
 # plusieurs instances de Distillat lancées en parallèle (app.instance_lock).
 _SETTINGS_LOCK_FILENAME = ".settings.lock"
-
-_DEFAULT_PROFILE_NAME = "Défaut"
 
 
 def get_app_dir() -> Path:
@@ -341,6 +339,50 @@ def get_debug_logs_dir() -> Path:
     return logs_dir
 
 
+# Sous Windows, remplacer un fichier (os.replace) échoue en PermissionError
+# tant qu'un autre processus le lit (autre instance de Distillat, antivirus),
+# et le lire peut échouer de même pendant son remplacement : conflits de
+# quelques millisecondes, absorbés par de nouvelles tentatives (1 s au plus).
+_FILE_RETRY_ATTEMPTS = 20
+_FILE_RETRY_DELAY_SECONDS = 0.05
+
+
+def _retry_on_permission_error(action):
+    for attempt in range(_FILE_RETRY_ATTEMPTS):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == _FILE_RETRY_ATTEMPTS - 1:
+                raise
+            time.sleep(_FILE_RETRY_DELAY_SECONDS)
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Écrit `text` dans un fichier temporaire du même dossier, puis le
+    substitue d'un bloc à `path` via os.replace() : une interruption en pleine
+    écriture laisse l'ancien fichier intact. Lève OSError si le remplacement
+    reste impossible après plusieurs tentatives.
+
+    Nom temporaire unique (aucune collision entre instances ou threads) et
+    court, sans reprendre celui de `path` : un chemin proche de la limite
+    Windows de 260 caractères la dépasserait sinon."""
+    tmp_path = path.with_name(f"~{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as tmp_file:
+            tmp_file.write(text)
+            # Sans fsync, une coupure de courant juste après le remplacement
+            # pourrait laisser un fichier vide sous le nom définitif.
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        _retry_on_permission_error(lambda: os.replace(tmp_path, path))
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def load_settings() -> dict:
     """Charge settings.json (dossier de config), qui regroupe la langue de
     l'UI, les prompts personnalisés par langue et les derniers dossiers
@@ -353,10 +395,53 @@ def load_settings() -> dict:
     if not settings_path.exists():
         return {}
     try:
-        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        data = json.loads(_retry_on_permission_error(lambda: settings_path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# Copie du dernier settings.json corrompu mis de côté, tant que l'utilisateur
+# n'en a pas été averti (voir take_corrupt_settings_backup()).
+_corrupt_settings_backup: Path | None = None
+
+
+def take_corrupt_settings_backup() -> Path | None:
+    """Chemin du settings.json corrompu mis de côté depuis le dernier appel,
+    ou None. Ne le renvoie qu'une fois, pour un seul avertissement."""
+    global _corrupt_settings_backup
+    backup_path, _corrupt_settings_backup = _corrupt_settings_backup, None
+    return backup_path
+
+
+def _load_settings_for_update() -> dict:
+    """Lecture de settings.json préalable à sa réécriture (save_settings()/
+    update_settings()). Contrairement à load_settings(), ne confond jamais un
+    fichier illisible avec un fichier vide, ce qui ferait écraser tous les
+    réglages et la liste des profils par la seule clé en cours de sauvegarde :
+    - fichier présent mais inaccessible : l'OSError remonte, rien n'est écrit ;
+    - contenu corrompu : le fichier est d'abord mis de côté sous un nom unique
+      (settings.json.corrompu_<date>_<id>), récupérable à la main, puis on
+      repart d'un contenu vide. L'interface en avertit l'utilisateur (voir
+      take_corrupt_settings_backup())."""
+    global _corrupt_settings_backup
+    settings_path = get_settings_dir() / _SETTINGS_FILENAME
+    try:
+        raw = _retry_on_permission_error(settings_path.read_bytes)
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        return data
+    backup_path = settings_path.with_name(
+        f"{_SETTINGS_FILENAME}.corrompu_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+    )
+    _retry_on_permission_error(lambda: os.replace(settings_path, backup_path))
+    _corrupt_settings_backup = backup_path
+    return {}
 
 
 @contextmanager
@@ -400,19 +485,14 @@ def _settings_lock():
 
 
 def _write_settings_file(data: dict) -> None:
-    """Écriture atomique de settings.json : le contenu est d'abord écrit dans
-    un fichier temporaire du même dossier (suffixé par le PID pour ne jamais
-    entrer en collision avec celui d'une autre instance), puis substitué d'un
-    bloc via os.replace(), atomique sous Windows. Un crash ou une coupure en
+    """Écriture atomique de settings.json (voir atomic_write_text()). Un crash ou une coupure en
     pleine écriture laisse ainsi l'ancien fichier intact, au lieu d'un
     settings.json tronqué que load_settings() lirait ensuite comme {} - ce qui
     faisait silencieusement disparaître d'un coup tous les réglages ET la
     liste des profils de clé API, leurs entrées keyring devenant orphelines,
     irrécupérables depuis l'application (risque fermé le 2026-07-22)."""
     settings_path = get_settings_dir() / _SETTINGS_FILENAME
-    tmp_path = settings_path.parent / f"{_SETTINGS_FILENAME}.{os.getpid()}.tmp"
-    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_path, settings_path)
+    atomic_write_text(settings_path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def save_settings(update: dict) -> None:
@@ -424,9 +504,11 @@ def save_settings(update: dict) -> None:
     niveau entières ; pour une modification qui dépend du contenu existant
     d'une clé (ajout à une liste, mise à jour d'un sous-dictionnaire), passer
     par update_settings() plutôt que par un load_settings() préalable, qui
-    recréerait la fenêtre de mise à jour perdue que le verrou ferme."""
+    recréerait la fenêtre de mise à jour perdue que le verrou ferme. Lève
+    OSError si le fichier ne peut être ni lu ni réécrit (son contenu reste
+    alors intact) : à l'appelant de l'absorber ou d'en informer l'utilisateur."""
     with _settings_lock():
-        data = load_settings()
+        data = _load_settings_for_update()
         data.update(update)
         _write_settings_file(data)
 
@@ -439,9 +521,10 @@ def update_settings(mutate) -> None:
     pour toute modification qui dépend du contenu existant (ajout à une liste,
     mise à jour d'un sous-dictionnaire...) : relire en dehors du verrou puis
     passer le résultat à save_settings() laisserait une autre instance écrire
-    entre la relecture et l'écriture, et sa mise à jour serait perdue."""
+    entre la relecture et l'écriture, et sa mise à jour serait perdue. Lève
+    OSError dans les mêmes cas que save_settings()."""
     with _settings_lock():
-        data = load_settings()
+        data = _load_settings_for_update()
         if mutate(data):
             _write_settings_file(data)
 
@@ -501,6 +584,9 @@ def _load_last_dir(key: str) -> Path | None:
 
 
 def _save_last_dir(key: str, directory: Path) -> None:
+    """Best-effort : simple commodité, dont l'échec ne doit jamais interrompre
+    l'ouverture ou la sauvegarde en cours chez l'appelant."""
+
     def _mutate(data: dict) -> bool:
         last_dirs = data.get("last_dirs", {})
         if not isinstance(last_dirs, dict):
@@ -509,7 +595,10 @@ def _save_last_dir(key: str, directory: Path) -> None:
         data["last_dirs"] = last_dirs
         return True
 
-    update_settings(_mutate)
+    try:
+        update_settings(_mutate)
+    except OSError:
+        pass
 
 
 def load_language_setting() -> str | None:
@@ -520,36 +609,18 @@ def load_language_setting() -> str | None:
 
 
 def save_language_setting(language: str) -> None:
-    save_settings({"language": language})
-
-
-def load_api_key() -> str | None:
-    """Retourne None aussi si le Gestionnaire d'identification Windows est
-    indisponible (KeyringError) : sans ce garde-fou, l'appel fait au
-    démarrage de l'application (avant même l'affichage de la fenêtre) la
-    ferait planter au lancement, sans aucun recours pour l'utilisateur."""
+    """Best-effort : en cas d'échec, la langue reste appliquée pour la session
+    en cours, elle n'est simplement pas mémorisée."""
     try:
-        return keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
-    except KeyringError:
-        return None
-
-
-def save_api_key(api_key: str) -> bool:
-    """Retourne False (au lieu de laisser l'exception remonter) si le
-    Gestionnaire d'identification Windows est indisponible ; à l'appelant
-    d'en informer l'utilisateur."""
-    try:
-        keyring.set_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME, api_key)
-        return True
-    except KeyringError:
-        return False
+        save_settings({"language": language})
+    except OSError:
+        pass
 
 
 def _profile_keyring_username(profile_id: str) -> str:
     """Chaque profil de clé API a sa propre entrée dans le Gestionnaire
-    d'identification Windows, distincte de l'ancienne entrée unique
-    KEYRING_USERNAME, pour que plusieurs clés puissent coexister sans jamais
-    s'écraser entre elles."""
+    d'identification Windows, pour que plusieurs clés puissent coexister sans
+    jamais s'écraser entre elles."""
     return f"gemini_api_key_{profile_id}"
 
 
@@ -650,7 +721,8 @@ def remove_profile(profile_id: str) -> None:
 
 def load_profile_api_key(profile_id: str) -> str | None:
     """Retourne None aussi si le Gestionnaire d'identification Windows est
-    indisponible (KeyringError), même garde-fou que load_api_key()."""
+    indisponible (KeyringError) : sans ce garde-fou, l'application planterait,
+    sans aucun recours pour l'utilisateur."""
     try:
         return keyring.get_password(KEYRING_SERVICE_NAME, _profile_keyring_username(profile_id))
     except KeyringError:

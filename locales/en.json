@@ -14,6 +14,7 @@
     "corrupted_archive": "This EPUB file appears to be corrupted or malformed (an internal resource it declares could not be found in the archive) and could not be opened. Try re-downloading the file from its original source, or repairing it with a tool such as Calibre."
   },
   "pdf_parser": {
+    "password_protected": "This PDF is password-protected and cannot be read. Remove its protection first, then try again.",
     "no_text_extracted": "No text could be extracted from this PDF (it may be a scan without OCR).",
     "page_range_title": "Pages {first_page}-{last_page}",
     "single_page_title": "Page {page}"
@@ -35,11 +36,14 @@
     "deadline_exceeded": "The Gemini service took too long to respond. Try again in a few moments by clicking Summarize again. (error 504)",
     "invalid_api_key": "The Gemini API key is invalid, expired, or lacks the necessary permissions. Check it via the API key button. (error 401/403)",
     "error_code": "error {code}",
+    "network_error": "The connection to Gemini failed or was interrupted. Check your internet connection, then try again by clicking Summarize again. ({error})",
     "generic_api_error": "An error occurred while communicating with the Gemini API{status_part}: {error}",
     "blocked_by_safety_filters": "Gemini blocked this request because of its safety filters (content flagged as sensitive in the passage concerned). This is not a temporary glitch: clicking Summarize again will give the same result on this same passage, and there is no way to bypass this block from within Distillat.",
     "empty_response": "Empty response received from the Gemini API.",
     "invalid_prompt_placeholder": "The custom prompt \"{prompt_label}\" contains an error: the placeholder {error} is not recognized. Check its spelling in the Prompts window (\"Reset this prompt\" button if needed).",
     "unreadable_response": "Unreadable response from Gemini (unexpected format): {error}",
+    "invalid_prompt_braces": "The custom prompt \"{prompt_label}\" contains a misplaced curly brace. Braces are reserved for placeholders (e.g. {{full_text}}): to write one in the text, double it ({{{{ or }}}}). Fix it in the Prompts window (\"Reset this prompt\" button if needed).",
+    "missing_chapters": "Gemini left out {count} chapter(s) in its summaries: the report was written without them and may therefore be incomplete. You can complete it by hand, or click Summarize again to start a new generation from scratch.\n\nChapters concerned:\n{chapter_titles}",
     "truncated_response": "Gemini's response was cut off mid-generation because it was too long (the model's length limit was reached): the content received is incomplete and unusable.",
     "unexpected_response_shape": "The Gemini response does not have the expected shape (unusable JSON root).",
     "incomplete_first_json_object": "Gemini produced an incomplete response (missing characters and/or analysis) followed by a more complete second attempt within the same response: to avoid an incomplete report, this generation has been cancelled. Click Summarize again to retry.",
@@ -130,6 +134,7 @@
     "duplicate_key_message": "This API key is already registered under the profile \"{name}\". The same key cannot be used by two different profiles.",
     "save_error_title": "Save error",
     "save_error_message": "Could not save the API key: the Windows Credential Manager is unavailable.",
+    "settings_error_message": "Could not save the change to the settings file. Try again in a few moments. ({error})",
     "delete_confirm_title": "Delete this profile?",
     "delete_confirm_message": "Permanently delete the profile \"{name}\" and its saved API key?",
     "delete_confirm_yes": "Delete",
@@ -201,6 +206,8 @@
     "window_title": "Distillat v{version} - Book summaries with Gemini",
     "title_label": "Distillat",
     "new_instance_button": "New instance",
+    "corrupt_settings_title": "Unreadable settings",
+    "corrupt_settings_message": "The Distillat settings file was damaged and could not be read. The application is starting over with empty settings: the language, custom prompts and API key profiles need to be set up again. Your reports are not affected.\n\nThe old file has been kept here:\n{path}",
     "max_instances_title": "Too many instances open",
     "max_instances_message": "{max_instances} instances of Distillat are already open on this computer. Close one before opening a new one.",
     "new_instance_error_title": "Launch error",
@@ -303,7 +310,7 @@
     },
     "abort_generation_dialog": {
       "window_title": "Generation in progress",
-      "text": "A generation is in progress. Do you really want to quit?\nThe report being generated will be lost (Gemini quota already consumed will not be refunded).",
+      "text": "A generation is in progress. Do you really want to quit?\nThe report being generated will not be completed (Gemini quota already consumed will not be refunded). If the book is processed in several batches, the batches already summarized are kept and the generation can be resumed.",
       "quit_button": "Yes: quit",
       "stay_button": "No: let the generation finish"
     }

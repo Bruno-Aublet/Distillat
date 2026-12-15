@@ -45,6 +45,8 @@ CONTENT_WIDTH = A4[0] - MARGIN_LEFT - MARGIN_RIGHT
 # Largeur réelle du texte : le Frame de SimpleDocTemplate ajoute 6pt de
 # padding interne de chaque côté.
 TEXT_WIDTH = CONTENT_WIDTH - 12
+# Hauteur utile d'une page, même padding de 6pt en haut et en bas.
+_PAGE_TEXT_HEIGHT = A4[1] - MARGIN_TOP - MARGIN_BOTTOM - 12
 
 
 def _register_fonts() -> tuple[str, str, str, str]:
@@ -287,6 +289,29 @@ def _body_flowables(text: str) -> list:
     return flowables
 
 
+def _description_parts(text: str) -> list:
+    """Description d'un personnage, en un seul paragraphe sauf si elle dépasse
+    une page : une ligne de tableau plus haute qu'une page ferait échouer tout
+    l'export (LayoutError). Elle est alors découpée en morceaux de quelques
+    lignes, un par ligne de tableau, entre lesquels le tableau peut changer de
+    page. Ne pas utiliser l'option splitInRow de Table à la place : elle boucle
+    sans fin sur certaines longueurs (reportlab 5.0.0, 2026-12-15)."""
+    width = TEXT_WIDTH - 10  # LEFTPADDING du tableau
+    rest = Paragraph(escape(text), STYLES["char_body"])
+    if rest.wrap(width, _PAGE_TEXT_HEIGHT)[1] <= _PAGE_TEXT_HEIGHT:
+        return [rest]
+    parts = []
+    chunk_height = 4 * STYLES["char_body"].leading + 1
+    while rest is not None:
+        pieces = rest.split(width, chunk_height)
+        if len(pieces) < 2:
+            parts.append(rest)
+            break
+        parts.append(pieces[0])
+        rest = pieces[1]
+    return parts
+
+
 def _character_flowables(result: BookReport) -> list:
     if not result.characters:
         return [Paragraph(tr("main_window.no_characters"), STYLES["muted"])]
@@ -299,17 +324,15 @@ def _character_flowables(result: BookReport) -> list:
         block = Table(
             [[
                 Paragraph(escape(character.name), STYLES["char_name"]),
-            ], [
-                Paragraph(escape(character.description), STYLES["char_body"]),
-            ]],
-            colWidths=[CONTENT_WIDTH],
+            ], *([part] for part in _description_parts(character.description))],
+            colWidths=[TEXT_WIDTH],
             style=TableStyle([
                 ("LINEBEFORE", (0, 0), (0, -1), 2.5, GOLD),
                 ("LEFTPADDING", (0, 0), (-1, -1), 10),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                 ("TOPPADDING", (0, 0), (-1, -1), 0),
                 ("BOTTOMPADDING", (0, 0), (0, 0), 3),
-                ("BOTTOMPADDING", (0, 1), (0, 1), 0),
+                ("BOTTOMPADDING", (0, 1), (0, -1), 0),
             ]),
             hAlign="LEFT",
         )

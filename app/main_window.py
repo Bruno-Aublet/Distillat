@@ -2,7 +2,6 @@
 import hashlib
 import os
 import platform
-import re
 import subprocess
 import sys
 import uuid
@@ -22,8 +21,10 @@ from PyQt5.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
+    QTextFormat,
 )
 from PyQt5.QtWidgets import (
     QApplication,
@@ -637,7 +638,18 @@ class ProfilesDialog(QDialog):
         # inter-processus de settings.json : un list_profiles() suivi d'un
         # save_profiles() ici perdait le profil ajouté au même moment par une
         # autre instance (course fermée le 2026-07-22).
-        config.add_profile({"id": profile_id, "name": name, "model": dialog.profile_model()})
+        try:
+            config.add_profile({"id": profile_id, "name": name, "model": dialog.profile_model()})
+        except OSError as exc:
+            # Profil non enregistré : retire la clé tout juste créée, sinon
+            # orpheline dans le Gestionnaire d'identification Windows.
+            config.delete_profile_api_key(profile_id)
+            QMessageBox.critical(
+                self,
+                tr("profiles_dialog.save_error_title"),
+                tr("profiles_dialog.settings_error_message", error=exc),
+            )
+            return
         self._reload_list()
 
     def _on_edit_clicked(self) -> None:
@@ -705,8 +717,16 @@ class ProfilesDialog(QDialog):
             # config.rename_profile()/update_profile_model() relisent et
             # réécrivent la liste sous le verrou inter-processus de
             # settings.json (voir _on_add_clicked()).
-            config.rename_profile(profile["id"], name)
-            config.update_profile_model(profile["id"], model)
+            try:
+                config.rename_profile(profile["id"], name)
+                config.update_profile_model(profile["id"], model)
+            except OSError as exc:
+                QMessageBox.critical(
+                    self,
+                    tr("profiles_dialog.save_error_title"),
+                    tr("profiles_dialog.settings_error_message", error=exc),
+                )
+                return
             if self.active_profile is not None and self.active_profile["id"] == profile["id"]:
                 self.active_profile = {"id": profile["id"], "name": name, "model": model}
                 if self._quota_tracker is not None:
@@ -753,14 +773,24 @@ class ProfilesDialog(QDialog):
             confirm.exec_()
             if confirm.clickedButton() is not yes_button:
                 return
+            # config.remove_profile() relit et réécrit la liste sous le verrou
+            # inter-processus de settings.json (voir _on_add_clicked()). Fait
+            # avant la suppression de la clé, irréversible : si settings.json
+            # est inaccessible, le profil reste entier et utilisable.
+            try:
+                config.remove_profile(profile["id"])
+            except OSError as exc:
+                QMessageBox.critical(
+                    self,
+                    tr("profiles_dialog.save_error_title"),
+                    tr("profiles_dialog.settings_error_message", error=exc),
+                )
+                return
+            config.delete_profile_api_key(profile["id"])
             if self.active_profile is not None and self.active_profile["id"] == profile["id"]:
                 instance_lock.release_profile_lock(profile["id"])
                 self.active_profile = None
                 self.active_profile_changed.emit()
-            config.delete_profile_api_key(profile["id"])
-            # config.remove_profile() relit et réécrit la liste sous le verrou
-            # inter-processus de settings.json (voir _on_add_clicked()).
-            config.remove_profile(profile["id"])
         finally:
             if not is_active_here:
                 instance_lock.release_profile_lock(profile["id"])
@@ -1009,7 +1039,15 @@ class PromptsDialog(QDialog):
         # Sauvegarder/Annuler de la fenêtre : comportement voulu, "Réinitialiser"
         # doit agir tout de suite plutôt qu'attendre la validation du dialogue.
         default_text = default_prompt_templates()[key]
-        reset_custom_prompt(i18n.current_language(), key, self._profile_id)
+        try:
+            reset_custom_prompt(i18n.current_language(), key, self._profile_id)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                tr("prompts_dialog.save_error_title"),
+                tr("prompts_dialog.save_error_message", error=exc),
+            )
+            return
         self._initial_texts[key] = default_text
         set_text(default_text)
 
@@ -1179,6 +1217,13 @@ def _style_display_paragraphs(text_edit: QTextEdit, margin: float = 8.0) -> None
             break
 
 
+def _heading_prefix(line: str) -> str:
+    for marker in ("### ", "## ", "# "):
+        if line.startswith(marker):
+            return marker
+    return ""
+
+
 def _from_display_plain_text(plain_text: str, source_text: str) -> str:
     """Reconstruit le texte à sauvegarder à partir du texte réellement affiché
     (toPlainText : un vrai retour à la ligne par paragraphe ou titre, jamais de
@@ -1188,47 +1233,65 @@ def _from_display_plain_text(plain_text: str, source_text: str) -> str:
     n'est rendu qu'en gras/grande taille) : chaque bloc réaffiché est donc
     réassocié dans l'ordre au préfixe du bloc correspondant dans le texte
     source d'origine, pour ne reporter que les vraies éditions de
-    l'utilisateur, jamais un artefact de mise en forme visuelle."""
-    def prefix_of(line: str) -> str:
-        for marker in ("### ", "## ", "# "):
-            if line.startswith(marker):
-                return marker
-        return ""
-
+    l'utilisateur, jamais un artefact de mise en forme visuelle. Un bloc non
+    modifié reprend sa ligne source telle quelle : toPlainText remplace les
+    espaces insécables par des espaces simples."""
     source_blocks = [line.strip() for line in source_text.splitlines() if line.strip()]
-    source_prefixes = [prefix_of(line) for line in source_blocks]
+    source_prefixes = [_heading_prefix(line) for line in source_blocks]
     displayed_blocks = [line.strip() for line in plain_text.splitlines() if line.strip()]
 
     result: list[str] = []
     for index, block in enumerate(displayed_blocks):
         prefix = source_prefixes[index] if index < len(source_prefixes) else ""
+        if index < len(source_blocks):
+            displayed_source = source_blocks[index][len(prefix):].replace("\u00a0", " ").strip()
+            if block == displayed_source:
+                result.append(source_blocks[index])
+                continue
         # Si l'utilisateur a tapé le # lui-même (nouveau titre), pas de double préfixe.
         result.append(block if prefix and block.startswith(prefix) else prefix + block)
     return "\n".join(result)
 
 
-_MARKDOWN_LINK_IMAGE_CHARS = re.compile(r"([!\[\]()])")
-
-
-def _escape_markdown_links_and_images(text: str) -> str:
-    """Échappe les caractères qui forment la syntaxe Markdown de lien/image
-    (![alt](url) ou [texte](url)). Sans ça, un texte généré par Gemini (donc
-    influençable par le contenu du livre traité) pourrait faire charger par
-    setMarkdown une image locale via une URL file:// - Qt lit alors bien le
-    contenu du fichier référencé (vérifié), ce qui pourrait révéler
-    l'existence d'un fichier local à l'utilisateur ou à un tiers voyant la
-    fiche. Les seuls usages Markdown voulus dans ce texte (titres #/##/###)
-    ne sont pas affectés, ces caractères n'y figurant pas."""
-    return _MARKDOWN_LINK_IMAGE_CHARS.sub(r"\\\1", text)
-
-
-def _to_display_markdown(text: str) -> str:
-    """Prépare le texte stocké (une ligne = un paragraphe ou un titre #) pour
-    setMarkdown : en Markdown un simple saut de ligne est un retour souple qui
-    fusionnerait les paragraphes, il faut des lignes vides entre eux. Même
-    interprétation ligne à ligne que l'export PDF."""
-    lines = [_escape_markdown_links_and_images(line.strip()) for line in text.splitlines() if line.strip()]
-    return "\n\n".join(lines)
+def _set_display_text(text_edit: QTextEdit, text: str) -> None:
+    """Affiche le texte stocké (une ligne = un paragraphe ou un titre #),
+    exactement un bloc par ligne non vide, seuls les titres #/##/### étant
+    interprétés : même lecture ligne à ligne que l'export PDF. N'utilise
+    volontairement pas setMarkdown(), qui interprétait aussi le reste du texte
+    (tiret de dialogue pris pour une puce, "1984. " pour un numéro de liste,
+    astérisques, balises HTML...) : ces caractères disparaissaient alors de la
+    fiche à la sauvegarde suivante, et une ligne "***" décalait tous les
+    titres suivants dans _from_display_plain_text(). Le texte étant inséré
+    littéralement, un lien ou une image Markdown présent dans le texte généré
+    par Gemini (donc influençable par le contenu du livre) ne peut pas non
+    plus faire charger un fichier local."""
+    document = text_edit.document()
+    # Le remplissage ne doit pas être annulable par Ctrl+Z.
+    document.setUndoRedoEnabled(False)
+    text_edit.clear()
+    cursor = QTextCursor(document)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for index, line in enumerate(lines):
+        prefix = _heading_prefix(line)
+        block_format = QTextBlockFormat()
+        char_format = QTextCharFormat()
+        if prefix:
+            # Mêmes propriétés que celles posées par setMarkdown() pour un titre.
+            level = len(prefix) - 1
+            block_format.setHeadingLevel(level)
+            char_format.setProperty(QTextFormat.FontSizeAdjustment, 4 - level)
+            char_format.setFontWeight(QFont.Bold)
+        else:
+            block_format.setTopMargin(8.0)
+        if index == 0:
+            cursor.setBlockFormat(block_format)
+            cursor.setBlockCharFormat(char_format)
+        else:
+            cursor.insertBlock(block_format, char_format)
+        cursor.insertText(line[len(prefix):].strip(), char_format)
+    _style_display_paragraphs(text_edit)
+    document.setUndoRedoEnabled(True)
+    text_edit.moveCursor(QTextCursor.Start)
 
 
 class AutoHeightTextEdit(QTextEdit):
@@ -1446,6 +1509,19 @@ class _InstantTooltipFilter(QObject):
         return super().eventFilter(watched, event)
 
 
+def warn_if_settings_were_corrupt() -> None:
+    """Avertit, une seule fois, que settings.json était illisible et a été mis
+    de côté (voir config.take_corrupt_settings_backup())."""
+    backup_path = config.take_corrupt_settings_backup()
+    if backup_path is None:
+        return
+    QMessageBox.warning(
+        QApplication.activeWindow(),
+        tr("main_window.corrupt_settings_title"),
+        tr("main_window.corrupt_settings_message", path=backup_path),
+    )
+
+
 class MainWindow(QMainWindow):
     def __init__(self, initial_report_path: str | None = None):
         super().__init__()
@@ -1658,7 +1734,7 @@ class MainWindow(QMainWindow):
         if not self.last_result:
             self.cover_label.setText(tr("main_window.no_cover"))
         self.summary_view.setPlaceholderText(tr("main_window.summary_placeholder"))
-        self.detailed_summary_view.setPlaceholderText(tr("main_window.detailed_summary_placeholder"))
+        self._update_detailed_summary_placeholder()
         self.analysis_view.setPlaceholderText(tr("main_window.analysis_placeholder"))
         self.result_tabs.setTabText(0, tr("main_window.tab_cover"))
         self.result_tabs.setTabText(1, tr("main_window.tab_summary"))
@@ -1807,6 +1883,9 @@ class MainWindow(QMainWindow):
         self._pending_resumes_button_timer = QTimer(self)
         self._pending_resumes_button_timer.setInterval(15000)
         self._pending_resumes_button_timer.timeout.connect(self._refresh_pending_resumes_button)
+        # Cas rare d'un settings.json corrompu en cours de session (au
+        # démarrage, c'est main.py qui avertit).
+        self._pending_resumes_button_timer.timeout.connect(warn_if_settings_were_corrupt)
         self._pending_resumes_button_timer.start()
         self._refresh_pending_resumes_button()
 
@@ -2161,7 +2240,8 @@ class MainWindow(QMainWindow):
                     tr("main_window.active_profile_outdated_model_tooltip", model=MODEL_NAME)
                 )
             else:
-                self._set_profile_label_color(QColor("#555555"))
+                # Vert : le profil utilise le modèle par défaut, le plus récent.
+                self._set_profile_label_color(QColor("#2ea04f"))
                 self.active_profile_label.setToolTip("")
         else:
             self.active_profile_label.setText(tr("main_window.no_profile_label"))
@@ -2801,7 +2881,13 @@ class MainWindow(QMainWindow):
         instance_lock.is_book_locked_elsewhere(), lecture seule) : si tous
         les livres en attente sont actuellement traites ailleurs, le dialogue
         n'offrirait aucune action possible (ni reprendre, ni supprimer), donc
-        autant griser le bouton plutot que de l'ouvrir pour rien."""
+        autant griser le bouton plutot que de l'ouvrir pour rien. Toujours
+        grise pendant une generation dans cette fenetre : l'etat du livre en
+        cours, sauvegarde apres chaque lot, y serait sinon propose a la
+        reprise ou a la suppression."""
+        if self.drop_zone.busy:
+            self.pending_resumes_button.setEnabled(False)
+            return
         states = generation_resume.load_all_resume_states(config.get_settings_dir())
         any_actionable = any(
             not instance_lock.is_book_locked_elsewhere(state.book_hash) for state in states
@@ -2855,7 +2941,11 @@ class MainWindow(QMainWindow):
         # comportement des lots restants d'une même génération.
         self.load_report_button.setEnabled(False)
         self.prompts_button.setEnabled(False)
+        # Même raison : les lots restants partiraient avec les prompts de la
+        # nouvelle langue.
+        self.language_selector.setEnabled(False)
         self.drop_zone.set_busy(True)
+        self._refresh_pending_resumes_button()
         # last_result est remis à None AVANT de vider les onglets : leur
         # clear() émet textChanged, que _on_result_edited interpréterait
         # sinon comme une édition manuelle de la fiche précédente. Ce faux
@@ -2974,6 +3064,15 @@ class MainWindow(QMainWindow):
         elif not self.quota_threshold_label.isHidden():
             self.quota_threshold_label.hide()
 
+    def _update_detailed_summary_placeholder(self) -> None:
+        """Texte grisé de l'onglet Résumé détaillé quand il est vide. La
+        mention "aucun résumé détaillé" d'une fiche qui n'en a pas passe par
+        ce placeholder, jamais par le contenu du champ : elle était sinon
+        enregistrée dans la fiche et exportée comme un vrai résumé."""
+        report_without_detail = self.last_result is not None and not self.last_result.detailed_summary_text
+        key = "no_detailed_summary" if report_without_detail else "detailed_summary_placeholder"
+        self.detailed_summary_view.setPlaceholderText(tr(f"main_window.{key}"))
+
     def _clear_result_tabs(self) -> None:
         self.book_title_input.setText("")
         self.book_author_input.setText("")
@@ -2981,6 +3080,7 @@ class MainWindow(QMainWindow):
         self.cover_label.setText(tr("main_window.no_cover"))
         self.summary_view.clear()
         self.detailed_summary_view.clear()
+        self._update_detailed_summary_placeholder()
         self.analysis_view.clear()
         self._clear_characters_tab()
         self.characters_placeholder = QLabel(tr("main_window.characters_placeholder"))
@@ -2995,19 +3095,15 @@ class MainWindow(QMainWindow):
         self._display_cover(result)
 
         # blockSignals évite que le remplissage programmatique du contenu
-        # (setMarkdown) soit interprété comme une édition manuelle de
+        # (_set_display_text) soit interprété comme une édition manuelle de
         # l'utilisateur, ce qui marquerait à tort la fiche comme modifiée.
         for widget in (self.summary_view, self.detailed_summary_view, self.analysis_view):
             widget.blockSignals(True)
-        self.summary_view.setMarkdown(_to_display_markdown(result.summary_text))
-        self.detailed_summary_view.setMarkdown(
-            _to_display_markdown(
-                result.detailed_summary_text or tr("main_window.no_detailed_summary")
-            )
-        )
-        self.analysis_view.setMarkdown(_to_display_markdown(result.analysis_text))
+        _set_display_text(self.summary_view, result.summary_text)
+        _set_display_text(self.detailed_summary_view, result.detailed_summary_text)
+        self._update_detailed_summary_placeholder()
+        _set_display_text(self.analysis_view, result.analysis_text)
         for widget in (self.summary_view, self.detailed_summary_view, self.analysis_view):
-            _style_display_paragraphs(widget)
             widget.blockSignals(False)
 
         self._populate_characters_tab(result.characters)
@@ -3070,6 +3166,8 @@ class MainWindow(QMainWindow):
         self._display_cover(self.last_result)
         config.save_last_cover_dir(Path(path).parent)
 
+    _MAX_LISTED_MISSING_CHAPTERS = 15
+
     def _on_finished_ok(self, result: BookReport) -> None:
         self._elapsed_timer.stop()
         self.last_result = result
@@ -3101,7 +3199,9 @@ class MainWindow(QMainWindow):
         self.close_report_button.setEnabled(True)
         self.load_report_button.setEnabled(True)
         self.prompts_button.setEnabled(True)
+        self.language_selector.setEnabled(True)
         self.drop_zone.set_busy(False)
+        self._refresh_pending_resumes_button()
         # Filet de sécurité : après une rafale de show()/hide()/setText() sur les
         # labels de quota pendant le traitement, force un repaint pour garantir
         # que le contenu final s'affiche (observé bloqué visuellement sur Windows
@@ -3119,6 +3219,19 @@ class MainWindow(QMainWindow):
                 tr("main_window.warning_title"),
                 tr("gemini_errors.empty_report_fields", field_names=", ".join(result.missing_fields)),
             )
+        if result.missing_chapters:
+            titles = result.missing_chapters[: self._MAX_LISTED_MISSING_CHAPTERS]
+            if len(result.missing_chapters) > len(titles):
+                titles = titles + ["(...)"]
+            QMessageBox.warning(
+                self,
+                tr("main_window.warning_title"),
+                tr(
+                    "gemini_errors.missing_chapters",
+                    count=len(result.missing_chapters),
+                    chapter_titles="\n".join(titles),
+                ),
+            )
 
     def _on_failed(self, error_message: str, error_kind: str | None) -> None:
         self._elapsed_timer.stop()
@@ -3128,7 +3241,9 @@ class MainWindow(QMainWindow):
         self._set_summarize_button_enabled(True)
         self.load_report_button.setEnabled(True)
         self.prompts_button.setEnabled(True)
+        self.language_selector.setEnabled(True)
         self.drop_zone.set_busy(False)
+        self._refresh_pending_resumes_button()
         if error_kind in ("daily_quota", "rate_quota"):
             self.quota_warning_label.setText(tr("main_window.quota_exceeded_warning"))
             self.quota_warning_label.show()

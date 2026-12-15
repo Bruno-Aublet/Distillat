@@ -14,6 +14,7 @@
     "corrupted_archive": "Ce fichier EPUB semble corrompu ou mal formé (une ressource interne qu'il déclare est introuvable dans l'archive) et n'a pas pu être ouvert. Essayez de retélécharger le fichier depuis sa source d'origine, ou de le réparer avec un outil comme Calibre."
   },
   "pdf_parser": {
+    "password_protected": "Ce PDF est protégé par un mot de passe et ne peut pas être lu. Retirez d'abord sa protection, puis réessayez.",
     "no_text_extracted": "Aucun texte n'a pu être extrait de ce PDF (il s'agit peut-être d'un scan sans OCR).",
     "page_range_title": "Pages {first_page}-{last_page}",
     "single_page_title": "Page {page}"
@@ -35,11 +36,14 @@
     "deadline_exceeded": "Le service Gemini a mis trop de temps à répondre. Réessayez dans quelques instants en cliquant à nouveau sur Résumer. (erreur 504)",
     "invalid_api_key": "La clé API Gemini est invalide, expirée ou ne dispose pas des autorisations nécessaires. Vérifiez-la via le bouton Clé API. (erreur 401/403)",
     "error_code": "erreur {code}",
+    "network_error": "La connexion à Gemini a échoué ou a été interrompue. Vérifiez votre connexion internet, puis réessayez en cliquant à nouveau sur Résumer. ({error})",
     "generic_api_error": "Une erreur est survenue lors de la communication avec l'API Gemini{status_part} : {error}",
     "blocked_by_safety_filters": "Gemini a bloqué cette requête à cause de ses filtres de sécurité (contenu jugé sensible dans le passage du livre concerné). Ce n'est pas un aléa passager : recliquer sur Résumer donnera le même résultat sur ce même passage, et il n'existe aucun moyen de contourner ce blocage depuis Distillat.",
     "empty_response": "Réponse vide reçue de l'API Gemini.",
     "invalid_prompt_placeholder": "Le prompt personnalisé « {prompt_label} » contient une erreur : le repère {error} n'est pas reconnu. Vérifiez son orthographe dans la fenêtre Prompts (bouton « Réinitialiser ce prompt » si besoin).",
     "unreadable_response": "Réponse de Gemini illisible (format inattendu) : {error}",
+    "invalid_prompt_braces": "Le prompt personnalisé « {prompt_label} » contient une accolade mal placée. Les accolades sont réservées aux repères (ex. {{full_text}}) : pour en écrire une dans le texte, doublez-la ({{{{ ou }}}}). Corrigez-le dans la fenêtre Prompts (bouton « Réinitialiser ce prompt » si besoin).",
+    "missing_chapters": "Gemini a omis {count} chapitre(s) dans ses résumés : la fiche a été rédigée sans en tenir compte et peut donc être incomplète. Vous pouvez la compléter à la main, ou recliquer sur Résumer pour relancer une génération à zéro.\n\nChapitres concernés :\n{chapter_titles}",
     "truncated_response": "Réponse de Gemini interrompue en cours de génération car trop longue (limite de longueur du modèle atteinte) : le contenu reçu est incomplet et inexploitable.",
     "unexpected_response_shape": "La réponse de Gemini n'a pas la forme attendue (racine JSON non exploitable).",
     "incomplete_first_json_object": "Gemini a produit une réponse incomplète (personnages et/ou analyse manquants) suivie d'une seconde tentative plus complète dans la même réponse : pour éviter une fiche incomplète, cette génération est annulée. Recliquez sur Résumer pour réessayer.",
@@ -130,6 +134,7 @@
     "duplicate_key_message": "Cette clé API est déjà enregistrée sous le profil « {name} ». Une même clé ne peut pas être utilisée par deux profils différents.",
     "save_error_title": "Erreur d'enregistrement",
     "save_error_message": "Impossible d'enregistrer la clé API : le Gestionnaire d'identification Windows est indisponible.",
+    "settings_error_message": "Impossible d'enregistrer la modification dans le fichier de réglages. Réessayez dans quelques instants. ({error})",
     "delete_confirm_title": "Supprimer ce profil ?",
     "delete_confirm_message": "Supprimer définitivement le profil « {name} » et sa clé API enregistrée ?",
     "delete_confirm_yes": "Supprimer",
@@ -201,6 +206,8 @@
     "window_title": "Distillat v{version} - Résumé de livres avec Gemini",
     "title_label": "Distillat",
     "new_instance_button": "Nouvelle instance",
+    "corrupt_settings_title": "Réglages illisibles",
+    "corrupt_settings_message": "Le fichier de réglages de Distillat était abîmé et n'a pas pu être lu. L'application repart avec des réglages vides : la langue, les prompts personnalisés et les profils de clé API sont à configurer de nouveau. Vos fiches ne sont pas concernées.\n\nL'ancien fichier a été conservé ici :\n{path}",
     "max_instances_title": "Trop d'instances ouvertes",
     "max_instances_message": "{max_instances} instances de Distillat sont déjà ouvertes sur cet ordinateur. Fermez-en une avant d'en ouvrir une nouvelle.",
     "new_instance_error_title": "Erreur de lancement",
@@ -303,7 +310,7 @@
     },
     "abort_generation_dialog": {
       "window_title": "Génération en cours",
-      "text": "Une génération est en cours. Voulez-vous vraiment quitter ?\nLa fiche en cours de génération sera perdue (le quota Gemini déjà consommé ne sera pas restitué).",
+      "text": "Une génération est en cours. Voulez-vous vraiment quitter ?\nLa fiche en cours de génération ne sera pas terminée (le quota Gemini déjà consommé ne sera pas restitué). Si le livre est traité en plusieurs lots, les lots déjà résumés sont conservés et la génération pourra être reprise.",
       "quit_button": "Oui : quitter",
       "stay_button": "Non : laisser la génération se terminer"
     }

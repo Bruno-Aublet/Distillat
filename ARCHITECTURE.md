@@ -252,13 +252,13 @@ sauvegarde JSON et/ou export PDF.
     `save_profile_api_key()`/`delete_profile_api_key()`), distincte pour
     chaque profil. Toutes ces fonctions absorbent `keyring.errors.KeyringError`
     (service indisponible) plutôt que de laisser planter l'application.
-    L'ancienne entrée keyring unique (`KEYRING_USERNAME =
-    "gemini_api_key"`, `load_api_key()`/`save_api_key()`, conservées
-    inchangées) n'est plus migrée automatiquement vers un profil depuis le
-    2026-08-04 (voir suppression de `migrate_legacy_files()` ci-dessus) :
-    une clé enregistrée sous cette ancienne entrée par une très vieille
-    installation, jamais relancée depuis l'ajout des profils multiples,
-    y reste sans être reprise. `find_profile_by_name(name, exclude_profile_id=None)`/
+    L'ancienne entrée keyring unique (`gemini_api_key`, versions 1.2.3 et
+    antérieures) n'est plus migrée automatiquement vers un profil depuis le
+    2026-08-04 (voir suppression de `migrate_legacy_files()` ci-dessus), et
+    le code qui la lisait a été supprimé le 2026-12-15 : une clé enregistrée
+    sous cette ancienne entrée par une très vieille installation, jamais
+    relancée depuis l'ajout des profils multiples, y reste sans être
+    reprise. `find_profile_by_name(name, exclude_profile_id=None)`/
     `find_profile_by_api_key(api_key, exclude_profile_id=None)` (ajoutées le
     2026-07-22) cherchent un profil existant de même nom, ou de même clé réelle
     (relue via keyring, pas un hash) qu'une valeur candidate ; utilisées par
@@ -296,14 +296,43 @@ sauvegarde JSON et/ou export PDF.
     fichier dédié `.settings.lock` via `msvcrt.locking`, best-effort : après
     ~10 s d'attente infructueuse, on continue sans verrou plutôt que de
     faire échouer la sauvegarde) et l'écriture est atomique
-    (`_write_settings_file()` : fichier temporaire suffixé du PID puis
+    (`_write_settings_file()` : fichier temporaire puis
     `os.replace()`) - sans quoi deux instances parallèles se perdaient
     mutuellement des mises à jour (ex. un profil ajouté par l'une effacé par
     la sauvegarde d'un dernier dossier utilisé dans l'autre, son entrée
     keyring devenant orpheline, irrécupérable depuis l'application), et un
     crash en pleine écriture pouvait laisser un settings.json tronqué que
     `load_settings()` lisait ensuite comme `{}` (perte silencieuse de tous
-    les réglages et de la liste des profils). `update_settings(mutate)`
+    les réglages et de la liste des profils). Depuis le 2026-12-15 :
+    - l'écriture passe par `atomic_write_text(path, text)` (aussi utilisée par
+      `generation_resume.save_resume_state()` et `BookReport.save()`), qui
+      écrit un fichier temporaire au nom unique et court (`~<id>.tmp`, pour ne
+      pas dépasser 260 caractères de chemin), force son écriture sur le disque
+      (`fsync`), puis retente `os.replace()`
+      pendant 1 s au plus (`_retry_on_permission_error()`) : sous Windows, il
+      échoue en `PermissionError` tant qu'un autre processus lit le fichier
+      (autre instance, antivirus) ;
+    - la relecture préalable à une écriture passe par
+      `_load_settings_for_update()`, jamais par `load_settings()` (qui renvoie
+      `{}` pour un fichier illisible, ce qui faisait écraser tous les réglages
+      et les profils par la seule clé en cours de sauvegarde). Fichier
+      inaccessible : `OSError`, rien n'est écrit. Contenu corrompu : le
+      fichier est mis de côté sous `settings.json.corrompu_<date>_<id>`
+      (jamais relu par l'application, récupérable à la main) avant de
+      repartir d'un contenu vide. `take_corrupt_settings_backup()` renvoie
+      une seule fois le chemin de cette copie à
+      `main_window.warn_if_settings_were_corrupt()`, qui avertit
+      l'utilisateur : appelée par `main.py` avant le routage d'une fiche vers
+      une autre instance (après lequel le process peut s'arrêter sans
+      fenêtre), puis périodiquement par `MainWindow` ;
+    - `save_settings()`/`update_settings()` peuvent donc lever `OSError`.
+      Absorbée pour les simples commodités (langue, derniers dossiers),
+      affichée par `ProfilesDialog` et `PromptsDialog` : une exception non
+      interceptée dans un slot PyQt5 ferme l'application. La suppression d'un
+      profil retire d'abord le profil de `settings.json`, puis sa clé keyring
+      (irréversible).
+
+    `update_settings(mutate)`
     (ajoutée au même moment) : cycle lecture-modification-écriture complet
     sous ce même verrou, pour toute modification qui dépend du contenu
     existant (ajout à une liste, mise à jour d'un sous-dictionnaire) ;
@@ -368,7 +397,15 @@ sauvegarde JSON et/ou export PDF.
   2026-07-22) : l'ancien enchaînement lire-vérifier-écrire laissait deux
   instances lancées simultanément lire toutes deux "verrou absent" puis
   s'attribuer toutes deux le même profil, donc la même clé API et le même
-  fichier de quota. `acquire_profile_lock()` échoue aussi (False) si le
+  fichier de quota. Cette création atomique ne suffisait pas : une instance
+  lisant le verrou pendant qu'une autre le créait le croyait vide ou orphelin,
+  le supprimait et prenait sa place (30 à 50 % des demandes simultanées,
+  mesuré le 2026-12-15). Prise et relâchement de tout verrou (profil, livre,
+  ouverture) passent donc par `_exclusive_access()` (octet verrouillé du
+  fichier dédié `.acquire.lock`, libéré par Windows en cas de plantage,
+  best-effort après 5 s), et la suppression d'un fichier de verrou est
+  retentée pendant 1 s s'il est en cours de lecture par une autre instance
+  (`_remove_lock_file()`). `acquire_profile_lock()` échoue aussi (False) si le
   fichier de verrou ne peut pas être réellement écrit sur disque, plutôt
   que de retourner une fausse possession invisible des autres instances.
   `release_profile_lock(profile_id)` ne
@@ -522,9 +559,17 @@ sauvegarde JSON et/ou export PDF.
   ici par un message traduit (`epub_parser.corrupted_archive`) invitant à
   retélécharger ou réparer le fichier - EPUB corrompu/mal formé, pas un bug
   Distillat.
+  Deux pièges d'`ebooklib` contournés le 2026-12-15 : le texte est lu dans
+  `item.content` (page d'origine), jamais `get_content()`, qui reconstruit la
+  page en perdant le texte placé avant la première balise de `<body>` ; et
+  `book.toc` est un `Link` seul, non itérable, quand la table des matières NCX
+  est vide. `_html_to_text()` décode donc elle-même la page (UTF-8, sinon
+  l'encodage déclaré) et ignore le `<title>` de l'en-tête.
   `_find_cover_image_bytes()` (beaucoup d'EPUB ne taguent pas proprement leur
   couverture) essaie dans l'ordre : type `ITEM_COVER`, métadonnée OPF
-  `<meta name="cover">`, nom/id d'image contenant "cover", nom d'image
+  `<meta name="cover">` (rangée par `ebooklib` sous "meta" et non "cover",
+  donc jamais reconnue avant le 2026-12-15 ; ignorée si elle désigne une page
+  au lieu d'une image), nom/id d'image contenant "cover", nom d'image
   commençant par "fc" ou contenant "front" (convention "front cover"/"rear
   cover" rencontrée sur certains EPUB, ex. constaté le 2026-07-22 sur un EPUB
   nommant ses images `fc_750px.jpg`/`rc_750px.jpg` sans aucune des 3 premières
@@ -540,16 +585,22 @@ sauvegarde JSON et/ou export PDF.
   dans le HTML par rapport au dossier du document via `posixpath` (le href
   d'une image dans le XHTML est relatif au fichier XHTML qui la référence,
   pas à la racine de l'EPUB), puis recherche l'item correspondant via
-  `book.get_item_with_href()`. Si toutes les stratégies échouent, la fiche
+  `book.get_item_with_href()` ; l'attribut `xlink:href` des images SVG est
+  aussi reconnu (`html.parser` le garde sous ce nom, distinct de `href`,
+  2026-12-15). Si toutes les stratégies échouent, la fiche
   reste sans couverture automatique mais l'utilisateur peut en définir une
   manuellement depuis l'UI (voir `main_window.py` ci-dessous).
 
 - **`app/pdf_parser.py`** : extrait le texte d'un PDF via `pypdf`, page par
   page ; les PDF n'ayant pas de structure de chapitres fiable, le texte est
-  découpé arbitrairement par blocs de 20 pages (`PAGES_PER_CHAPTER`) pour
+  découpé arbitrairement par blocs de 20 pages contenant du texte
+  (`PAGES_PER_CHAPTER` ; les titres "Pages X-Y" portent les numéros réels des
+  pages, celles sans texte étant écartées sans décaler la suite, 2026-12-15) pour
   réutiliser le même traitement par lots qu'un gros EPUB. La couverture est
   la première page du PDF rendue en image (via `pypdfium2`), quel que soit son
-  contenu réel. Retourne aussi un `BookContent`.
+  contenu réel. Un PDF protégé par mot de passe lève le message traduit
+  `pdf_parser.password_protected` (2026-12-15). Retourne aussi un
+  `BookContent`.
 
 - **`app/cover_image.py`** : redimensionne (max 600px de large) et recompresse
   en JPEG (qualité 85) les images de couverture avant stockage, pour éviter des
@@ -695,6 +746,17 @@ sauvegarde JSON et/ou export PDF.
       personnages/analyse : cette simplification est volontaire, voir
       l'historique de conversation du 2026-07-19 si une réintroduction de
       complexité est envisagée.
+      - **Chapitres omis par Gemini (2026-12-15)** : si un lot renvoie un
+        nombre d'entrées différent du nombre de chapitres,
+        `_parse_chapter_summaries_batch_json()` réaligne par titre
+        (`_match_summaries_by_title()`), avec repli sur la position si un
+        titre n'est pas reconnu. Un chapitre sans entrée reçoit un résumé
+        `None` (à distinguer de `""`, chapitre traité mais sans contenu
+        narratif), conservé dans l'état de reprise (`null`) et listé en fin de
+        génération dans `BookReport.missing_chapters` (jamais persisté),
+        affiché en avertissement par `main_window._on_finished_ok()`. Choix
+        d'avertir plutôt que d'échouer : un nouvel essai coûterait une requête
+        sur un quota serré, sans garantie de résultat.
       - **Repli si un seul lot** : `count_tokens(full_text)` (mesuré en bloc,
         décide du cas ci-dessus) et la somme des `count_tokens(chapter.text)`
         (mesurée chapitre par chapitre par `_split_chapters_into_batches()`)
@@ -747,7 +809,12 @@ sauvegarde JSON et/ou export PDF.
       `app/worker.py`/`app/main_window.py` (sauvegarde sur échec, proposition
       de reprise au clic sur "Résumer" si le fichier sélectionné correspond,
       et au démarrage de l'application via `PendingResumesDialog` si un ou
-      plusieurs livres sont en attente). Depuis le 2026-07-22 (choix de modèle
+      plusieurs livres sont en attente). Depuis le 2026-12-15, l'état est
+      aussi sauvegardé après chaque lot réussi (paramètre `on_batch_done` de
+      `generate_book_report()`, fourni par `SummarizeWorker.run()`) : une
+      fermeture ou un plantage de l'application ne passe par aucune
+      exception, donc jamais par `PartialGenerationError`. L'état est effacé
+      en fin de génération réussie, comme pour une reprise. Depuis le 2026-07-22 (choix de modèle
       par profil), `ResumeState`/le JSON persisté incluent aussi le modèle
       utilisé pour cette génération (`model`, repli sur `MODEL_NAME` si absent
       d'un ancien fichier) : `worker.SummarizeWorker.run()` fait primer ce
@@ -779,6 +846,17 @@ sauvegarde JSON et/ou export PDF.
     journalier/par minute, `RetryInfo` pour le délai de nouvelle tentative,
     `ErrorInfo` pour le `reason` d'une clé invalide) - vérifié empiriquement
     contre de vraies erreurs 429/400 le 2026-07-21 lors de la migration.
+    Une réponse sans texte avec `finish_reason` `MAX_TOKENS` (budget de sortie
+    consommé par la réflexion) lève `gemini_errors.truncated_response`, jamais
+    le message de blocage de contenu (2026-12-15).
+    Les erreurs réseau (connexion coupée, délai dépassé) ne sont pas des
+    `APIError` : `google-genai` laisse remonter les exceptions `httpx`
+    (`httpx.HTTPError`), converties depuis le 2026-12-15 en `GeminiError`
+    (`gemini_errors.network_error`) par `_call_gemini()` et `count_tokens()`.
+    Sans cette conversion, elles échappaient au `except GeminiError` qui
+    produit `PartialGenerationError` et les lots déjà résumés étaient perdus.
+    La requête est comptée par `record_call()`, sauf si la connexion n'a
+    jamais été établie (`ConnectError`/`ConnectTimeout`).
     "Sans retry" vaut aussi au niveau du SDK : le `Client` est créé
     (`configure()`) avec `_HTTP_OPTIONS_NO_RETRY`
     (`HttpRetryOptions(attempts=1)`), car `google-genai` retente sinon
@@ -1119,7 +1197,9 @@ sauvegarde JSON et/ou export PDF.
     existe, sinon le défaut de cette langue. `_format_prompt_template()`
     centralise l'appel à `.format()` pour les 3 prompts et traduit un
     `KeyError` (repère mal orthographié dans un prompt personnalisé, ex.
-    `{full_textt}`) en `GeminiError` nommant le prompt et le repère en cause.
+    `{full_textt}`) en `GeminiError` nommant le prompt et le repère en cause ;
+    une accolade isolée ou mal formée (`ValueError`/`IndexError`/
+    `AttributeError`) donne `gemini_errors.invalid_prompt_braces` (2026-12-15).
   - **Titres de section non formatés dans l'analyse (constaté le 2026-08-01)** :
     la consigne "chaque titre de section doit être seul sur sa ligne et
     commencer par `## `/`### `" n'était donnée dans les 4 templates par défaut
@@ -1352,7 +1432,9 @@ sauvegarde JSON et/ou export PDF.
   seul par son hash. Le hash sert aussi, comme avant, à vérifier qu'un état
   sauvegardé correspond bien au livre actuellement chargé avant de proposer
   une reprise, pas seulement au chemin de fichier (qui pourrait avoir changé
-  de contenu entre-temps). L'ancien format à fichier unique
+  de contenu entre-temps). `MainWindow` cherchant l'état par chemin,
+  `SummarizeWorker.run()` le recharge par hash si celui reçu ne correspond pas
+  au texte extrait (2026-12-15). L'ancien format à fichier unique
   (`.generation_resume.json`, sans hash dans le nom) est migré
   automatiquement vers le nouveau format au premier chargement suivant la
   mise à jour, pour ne pas perdre silencieusement une reprise déjà en attente
@@ -1535,6 +1617,8 @@ sauvegarde JSON et/ou export PDF.
   -> `.dstl` (voir section dédiée ci-dessous), pour qu'aucune fiche produite
   par Distillat ne reste sans mention d'origine IA une fois migrée, même une
   fiche générée avant l'ajout de ce champ.
+  `save()` écrit de façon atomique (`config.atomic_write_text()`,
+  2026-12-15) : une interruption laisse intacte la fiche existante.
   `from_json()`/`load()` ne réécrivent jamais le fichier source (même si la
   couverture est recompressée au passage, en mémoire uniquement) : une
   simple lecture ne doit jamais modifier le fichier lu. La couverture base64
@@ -1616,6 +1700,10 @@ laisser croire à une génération réelle.
   `### `/`## `/`# ` devient un titre stylé, tout le reste est un paragraphe de
   corps (le tout premier reçoit la lettrine). Couverture = première page du
   PDF source si présente. Un chapitre par `PageBreak`.
+  `_description_parts()` découpe en plusieurs lignes de tableau la description
+  d'un personnage plus haute qu'une page, qui faisait sinon échouer tout
+  l'export (`LayoutError`) ; ne pas utiliser `splitInRow` de ReportLab à la
+  place, qui boucle sans fin sur certaines longueurs (2026-12-15).
   `_footer_factory(book_title, ai_model)` dessine le pied de page
   (`onLaterPages`, absent de la première page) : nom du livre à gauche,
   numéro de page à droite, et depuis l'ajout de ce paramètre une troisième
@@ -1697,7 +1785,9 @@ laisser croire à une génération réelle.
     dès `QEvent.Enter` plutôt que d'attendre `QEvent.ToolTip` (émis par Qt
     seulement après le délai natif, donc inefficace pour un affichage
     instantané même intercepté) et masque le tooltip explicitement sur
-    `QEvent.Leave`.
+    `QEvent.Leave`. Depuis le 2026-12-15 (choix de l'utilisateur), le label est
+    vert (`#2ea04f`) quand le profil utilise `MODEL_NAME`, et gris (`#555555`)
+    seulement sans profil actif.
   - `setMinimumSize(400, 300)` (appelé dans `__init__`, avant
     `_size_to_available_screen()` qui dimensionne/positionne la fenêtre à
     l'ouverture) : sans cet appel, Qt calcule automatiquement une taille
@@ -1785,6 +1875,9 @@ laisser croire à une génération réelle.
     fiche (`_display_book_report()`), pour signaler la fin de génération sans
     devoir garder l'oeil sur l'application (ajouté le 2026-07-22). `SND_ASYNC`
     pour ne pas bloquer l'UI le temps de la lecture.
+  - Le sélecteur de langue est désactivé pendant une génération, comme le
+    bouton Prompts (2026-12-15) : les lots restants partiraient sinon avec les
+    prompts de la nouvelle langue.
   - `_on_language_changed()` (connecté à `currentIndexChanged` du sélecteur,
     APRÈS l'initialisation de l'index courant pour ne pas se déclencher à la
     construction) appelle `i18n.set_language()` + `config.save_language_setting()`
@@ -2129,7 +2222,10 @@ laisser croire à une génération réelle.
     si tous les livres en attente sont actuellement verrouillés dans une
     autre instance, le dialogue n'offrirait aucune action possible (ni
     reprendre, ni supprimer), donc autant griser le bouton plutôt que
-    l'ouvrir pour rien. Ce rafraîchissement est déclenché sans délai à
+    l'ouvrir pour rien. Toujours grisé aussi pendant une génération dans cette
+    fenêtre (`drop_zone.busy`, 2026-12-15) : l'état du livre en cours,
+    sauvegardé après chaque lot, y serait sinon proposé à la reprise ou à la
+    suppression. Ce rafraîchissement est déclenché sans délai à
     chaque changement local (sélection/retrait d'un livre dans cette même
     fenêtre) et par le message `"resumes_changed"` reçu d'une autre instance
     (voir le paragraphe dédié au canal `QLocalServer`/`QLocalSocket` plus
@@ -2137,9 +2233,17 @@ laisser croire à une génération réelle.
     instance injoignable au moment de cette diffusion.
   - **Édition et round-trip du texte** (point sensible, voir bug corrigé le
     2026-07-19) : le texte stocké utilise une ligne = un paragraphe ou un
-    titre `#`/`##`/`###`. Pour l'affichage, `_to_display_markdown()` insère
-    des lignes vides entre blocs puis `QTextEdit.setMarkdown()` rend le
-    Markdown (titres stylés, plus de `#` visibles). Pour resynchroniser une
+    titre `#`/`##`/`###`. Pour l'affichage, `_set_display_text()` insère un
+    bloc Qt par ligne non vide, en ne stylant que les titres (plus de `#`
+    visibles, même rendu qu'avec `setMarkdown()`). **Ne pas revenir à
+    `setMarkdown()`** (utilisé jusqu'au 2026-12-15) : il interprétait aussi le
+    reste du texte (tiret de dialogue, "1984. " en début de ligne,
+    astérisques, balises HTML...), caractères alors perdus à la sauvegarde ou
+    à l'export suivant même sans aucune édition, et une ligne `***` décalait
+    tous les titres suivants. De même, la mention "aucun résumé détaillé" est
+    un placeholder du champ (`_update_detailed_summary_placeholder()`), jamais
+    son contenu, qui serait enregistré dans la fiche. Conséquence assumée : un `**gras**` produit par
+    Gemini malgré la consigne des prompts s'affiche tel quel. Pour resynchroniser une
     édition utilisateur vers `last_result`
     (`_sync_edits_to_last_result()`, appelée avant toute sauvegarde/export) :
     **ne jamais utiliser `toMarkdown()`** (Qt y recoupe artificiellement les
@@ -2149,7 +2253,9 @@ laisser croire à une génération réelle.
     ligne par paragraphe/titre réel, jamais de wrap artificiel) et
     `_from_display_plain_text()`, qui réassocie chaque bloc affiché au
     préfixe `#`/`##`/`###` du bloc correspondant dans le texte source
-    d'origine (par position), pour ne reporter que les vraies éditions.
+    d'origine (par position), pour ne reporter que les vraies éditions ; un
+    bloc non modifié reprend sa ligne source telle quelle (`toPlainText()`
+    remplace les espaces insécables par des espaces simples).
     Limite connue et acceptée (évaluée le 2026-07-19, correction jugée trop
     risquée pour le bénéfice) : ajouter/supprimer un paragraphe entier décale
     ce mappage positionnel et peut faire hériter un paragraphe du préfixe
@@ -2190,6 +2296,56 @@ distribution de l'application (voir `build.py`/`distillat.spec` pour ça).
   `count_tokens()` (gratuit, hors quota, voir plus haut) avec la clé API déjà
   enregistrée dans l'application. Usage :
   `python Tools/estimate_tokens.py "chemin/vers/livre.epub"`.
+
+## Tests automatisés (`tests/`)
+
+Ajoutés le 2026-12-15, lancés par `pytest` (`requirements-dev.txt`, comme
+MosaicView) et écrits en classes `unittest.TestCase`. Non inclus dans
+l'exécutable. À lancer avec
+**`run_tests.py`**, à la racine (bouton Run de VSCode, ou
+`python run_tests.py`, suivi au besoin d'un seul module, ex.
+`tests/test_dialogs.py`) : il se relance avec le Python de `.venv` s'il a été
+démarré avec un autre. Le résumé de ce que vérifient les tests, en commentaire
+à la fin de ce fichier, est à compléter avec tout nouveau test.
+
+- **`tests/support.py`** : isolation, à importer **en premier** dans chaque
+  fichier de test, avant tout module de `app/`. Redirige `%APPDATA%` et le
+  dossier utilisateur vers un dossier temporaire, remplace le keyring par un
+  dictionnaire, bloque les connexions réseau, l'écriture dans le Registre et
+  l'ouverture du navigateur, et remplace `send2trash()` par une suppression
+  simple (sinon les fichiers de test iraient dans la vraie Corbeille) ;
+  s'arrête si le dossier de réglages n'est pas le dossier temporaire (voir la
+  règle 11 de `CLAUDE.md`). Fournit `DistillatTestCase` (réglages vidés avant
+  chaque test, `patch()`, `generate()` pour une génération complète,
+  `record_messages()` et `answer_question()` pour les `QMessageBox`,
+  `open_main_window()`) et `FakeGemini`.
+- **`test_generation.py`** (lots, reprise, réponses de Gemini, prompts),
+  **`test_reports.py`** (enregistrement, conservation du texte),
+  **`test_settings.py`** (`settings.json`), **`test_books.py`** (PDF, EPUB),
+  **`test_pdf_export.py`**, **`test_interface.py`** (fenêtre principale,
+  parité des traductions), **`test_dialogs.py`** (fenêtres secondaires,
+  questions posées à l'utilisateur, boutons tous traduits),
+  **`test_updates.py`** (nouvelle version, GitHub simulé).
+- **`test_gemini_replies.py`** (réparation du JSON),
+  **`test_gemini_errors.py`** (erreurs de l'API, lots conservés),
+  **`test_quota.py`** (horloge simulée), **`test_epub.py`** (EPUB fabriqués
+  par le test), **`test_first_start.py`** (langue initiale, fichiers
+  d'anciennes versions), **`test_drag_and_drop.py`** (`DropZone`),
+  **`test_project_rules.py`** (règles de `CLAUDE.md` : version, tirets,
+  changelog, boutons Qt).
+- `@unittest.expectedFailure` (affiché `XFAIL`) signale un défaut connu de
+  l'application, pas encore corrigé : retirer la marque en le corrigeant.
+- **`test_thumbnails.py`** : appelle la vraie DLL livrée
+  (`shell_thumbnail/bin/`) via ses interfaces COM, sans l'enregistrer, puis
+  teste son installation avec un Registre simulé.
+- **`test_instances.py`** : lance de vrais processus Distillat (fenêtres
+  invisibles, dossier temporaire partagé via `DISTILLAT_TESTS_DIR`), pilotés
+  par `instance_process.py` qui évalue des expressions reçues sur son entrée
+  standard. C'est la partie la plus longue (environ 1 minute).
+
+Non couverts : le vrai Gemini, l'exécutable compilé, l'affichage des
+miniatures par l'Explorateur lui-même, le lancement réel d'une nouvelle
+instance par le bouton dédié.
 
 ## Page web du projet (`index.html`)
 
