@@ -114,8 +114,8 @@ BatchDoneCallback = Callable[[list[tuple[str, str | None]], int, int, int], None
 
 class GeminiError(Exception):
     """error_kind identifie la nature de l'erreur indépendamment de la langue
-    du message ("daily_quota", "rate_quota", "content_blocked", ou None pour
-    tout autre cas) : l'appelant (main_window) s'appuie dessus pour adapter
+    du message ("daily_quota", "rate_quota", "content_blocked",
+    "safety_stopped", ou None pour tout autre cas) : l'appelant (main_window) s'appuie dessus pour adapter
     son comportement (ex : proposer une reprise), sans jamais chercher un
     mot-clé dans le message traduit, ce qui casserait selon la langue de
     l'UI."""
@@ -609,6 +609,14 @@ def _call_gemini(
                 # pas un blocage de contenu, un nouvel essai peut aboutir.
                 if finish_reason == "MAX_TOKENS":
                     raise GeminiError(tr("gemini_errors.truncated_response"))
+                # SAFETY (constaté le 2026-12-29) : c'est la réponse en cours
+                # de rédaction qui a été jugée sensible, pas le contenu
+                # envoyé. Elle varie d'un essai à l'autre, donc un nouvel
+                # essai peut aboutir, contrairement à "content_blocked".
+                if finish_reason == "SAFETY":
+                    raise GeminiError(
+                        tr("gemini_errors.stopped_by_safety_filters"), error_kind="safety_stopped"
+                    )
                 if finish_reason not in (None, "STOP"):
                     raise GeminiError(
                         tr("gemini_errors.blocked_by_safety_filters"), error_kind="content_blocked"
@@ -1379,6 +1387,11 @@ def _parse_json_object(
         _log_unparsable_response(raw_text, context_label, exc)
         if finish_reason == "MAX_TOKENS":
             raise GeminiError(tr("gemini_errors.truncated_response")) from exc
+        # Même arrêt que dans _call_gemini(), mais après un début de texte.
+        if finish_reason == "SAFETY":
+            raise GeminiError(
+                tr("gemini_errors.stopped_by_safety_filters"), error_kind="safety_stopped"
+            ) from exc
         raise GeminiError(tr("gemini_errors.unreadable_response", error=exc)) from exc
     leftover = text[end_index:].strip()
     return obj, leftover, text, end_index

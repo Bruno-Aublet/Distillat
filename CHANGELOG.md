@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.6.2] - 2026-12-29 - Messages plus clairs pendant la génération
+
+- Quand les filtres de sécurité de Gemini interrompent une réponse en cours de rédaction (`SAFETY`), le message d'erreur n'affirme plus que le blocage est définitif : il indique qu'un nouvel essai peut aboutir et, pour un livre traité en plusieurs lots, propose de reprendre la génération là où elle s'était arrêtée. Le message définitif reste affiché pour les contenus que Gemini refuse systématiquement (`PROHIBITED_CONTENT`).
+- L'indicateur affiché à côté du compteur « Requêtes/jour » pendant qu'une requête est traitée par Gemini indique désormais « (+1 en cours) » au lieu de « (+1 en attente) », qui pouvait laisser croire que la requête n'était pas encore partie.
+
 ## [1.6.1] - 2026-12-15 - Génération par lots plus sûre, texte des fiches préservé, protection du fichier de réglages
 
 - Une coupure de connexion pendant la génération d'un livre traité en plusieurs lots ne fait plus perdre les lots déjà résumés : la génération peut être reprise, et un message clair remplace l'erreur technique.

@@ -3262,6 +3262,11 @@ class MainWindow(QMainWindow):
                 wait_hint = tr("main_window.resume_wait_hint_daily")
             elif error_kind == "rate_quota":
                 wait_hint = tr("main_window.resume_wait_hint_minute")
+            elif error_kind == "safety_stopped":
+                # Réponse interrompue par les filtres de sécurité : un nouvel
+                # essai peut aboutir, mais rien ne permet de parler d'un
+                # simple aléa ponctuel comme dans le cas générique ci-dessous.
+                wait_hint = tr("main_window.resume_wait_hint_safety")
             else:
                 # Pas un problème de quota (ex : réponse mal formée renvoyée par Gemini,
                 # aléa ponctuel) : aucun délai à attendre, un nouvel essai peut suffire

@@ -72,14 +72,27 @@ class GeminiErrorTests(DistillatTestCase):
             candidates=[],
             prompt_feedback=SimpleNamespace(block_reason="PROHIBITED_CONTENT"),
         )
-        while_writing = SimpleNamespace(
-            usage_metadata=usage,
-            text=None,
-            prompt_feedback=None,
-            candidates=[SimpleNamespace(finish_reason="SAFETY", finish_message=None, safety_ratings=None)],
-        )
-        for name, reply in (("avant", before_writing), ("pendant", while_writing)):
+
+        def while_writing(finish_reason, text=None):
+            return SimpleNamespace(
+                usage_metadata=usage,
+                text=text,
+                prompt_feedback=None,
+                candidates=[SimpleNamespace(finish_reason=finish_reason, finish_message=None, safety_ratings=None)],
+            )
+
+        # SAFETY seul peut aboutir au prochain essai : message distinct.
+        for name, reply, key in (
+            ("avant", before_writing, "blocked_by_safety_filters"),
+            ("pendant", while_writing("PROHIBITED_CONTENT"), "blocked_by_safety_filters"),
+            ("pendant, SAFETY", while_writing("SAFETY"), "stopped_by_safety_filters"),
+            (
+                "pendant, SAFETY, texte partiel",
+                while_writing("SAFETY", '{"chapter_summaries": [{"summary": "re'),
+                "stopped_by_safety_filters",
+            ),
+        ):
             with self.subTest(name):
                 _, message, _, _ = self.generate([BATCH_REPLY, reply])
-                self.assertEqual(message, tr("gemini_errors.blocked_by_safety_filters"))
+                self.assertEqual(message, tr(f"gemini_errors.{key}"))
                 self.assertEqual(self.saved_state().batches_done, 1)

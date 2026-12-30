@@ -902,7 +902,7 @@ sauvegarde JSON et/ou export PDF.
     avant `model.generate_content()`) et `end_request()` (dans un `finally`
     couvrant tout l'appel, y compris la validation de `response.text`) encadrent
     donc l'appel pour incrémenter/décrémenter `QuotaSnapshot.requests_in_flight`,
-    un compteur strictement affiché (indicateur « (+N en attente) » à côté du
+    un compteur strictement affiché (indicateur « (+N en cours) » à côté du
     compteur de requêtes du jour dans `main_window._update_quota_display()`),
     qui n'influence jamais `requests_today`/`_recent_calls` : seul
     `record_call()` fait foi pour le quota réel. L'accès à
@@ -1179,6 +1179,22 @@ sauvegarde JSON et/ou export PDF.
     reste consultable/déclenchable manuellement depuis "Reprises en
     attente" si l'utilisateur le souhaite malgré tout (ex. pour retenter
     après une modification manuelle du livre source).
+
+    **Cas `SAFETY` distingué (2026-12-29)** : un lot du livre "Mausolée"
+    (gemini-4-hydrogen) s'est arrêté avec `finish_reason=SAFETY`, sans texte
+    ni `prompt_feedback`, après 158 s (contre ~11 s pour le blocage
+    ci-dessus). C'est a priori la réponse en cours de rédaction qui est jugée
+    sensible, pas le contenu envoyé : comme elle varie d'un essai à l'autre,
+    un nouvel essai peut aboutir. `_call_gemini()` lève donc, pour ce seul
+    `finish_reason`, `gemini_errors.stopped_by_safety_filters` avec
+    `error_kind="safety_stopped"`, pour lequel `main_window._on_failed()`
+    propose la reprise (introduction `main_window.resume_wait_hint_safety`).
+    Si la réponse contient un début de texte, `_call_gemini()` la renvoie
+    telle quelle et c'est `_parse_json_object()` qui lève cette même erreur
+    (au lieu de `unreadable_response`) lorsque le JSON coupé est illisible,
+    comme pour `MAX_TOKENS` (cas simulé en test, jamais constaté en réel).
+    `prompt_feedback.block_reason` et les autres `finish_reason` anormaux
+    (hors `MAX_TOKENS`) gardent `content_blocked` et son message définitif.
   - `_normalize_dashes()` : remplace systématiquement les tirets cadratin/
     demi-cadratin produits par Gemini par un tiret simple.
   - `default_prompt_templates()` (3 clés : `full_report`, `chapter_summary`,
@@ -1525,7 +1541,7 @@ sauvegarde JSON et/ou export PDF.
   `begin_request()`/`end_request()` (ajoutés le 2026-07-21) maintiennent un
   compteur séparé `_requests_in_flight`, exposé en lecture seule via
   `QuotaSnapshot.requests_in_flight` : uniquement un indicateur d'affichage
-  (« (+N en attente) » à côté du compteur de requêtes du jour, voir
+  (« (+N en cours) » à côté du compteur de requêtes du jour, voir
   `main_window._update_quota_display()`) signalant qu'une requête a été
   envoyée à Gemini et n'a pas encore reçu de réponse, pendant que
   `record_call()` (qui, lui, fait foi pour le quota réel RPD/RPM) n'a pas

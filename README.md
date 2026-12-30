@@ -24,7 +24,7 @@ confidentiels.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) (le fichier
 `.zip` à télécharger se trouve tout en bas de la page de la release).
 
-**Version 1.6.1**
+**Version 1.6.2**
 
 Application Windows avec interface PyQt5 pour générer une fiche de lecture
 complète (résumés, personnages, analyse) à partir d'un livre EPUB ou PDF, via
@@ -194,7 +194,7 @@ nouvelle tentative automatique) ; il suffit de recliquer sur **Résumer** une
 fois le quota libéré. Ce compteur tient compte de chaque requête envoyée à
 Gemini, qu'elle réussisse ou échoue, pour rester fidèle au quota réellement
 consommé ; le temps qu'une requête reçoive sa réponse (jusqu'à plusieurs
-minutes pour un gros livre), un indicateur « (+1 en attente) » apparaît à
+minutes pour un gros livre), un indicateur « (+1 en cours) » apparaît à
 côté du compteur de requêtes du jour pour signaler qu'elle est bien partie.
 Ce suivi est **local à l'application** : il ne reflète pas l'usage
 réel si la même clé API est utilisée ailleurs en parallèle (un autre outil,
@@ -323,7 +323,7 @@ its services - avoid submitting sensitive or confidential documents.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) page (the
 `.zip` file to download is at the bottom of the release page).
 
-**Version 1.6.1**
+**Version 1.6.2**
 
 Windows application with a PyQt5 interface to generate a complete reading
 report (summaries, characters, analysis) from an EPUB or PDF book, via the
@@ -484,7 +484,7 @@ generation fails immediately with a clear message (no automatic retry);
 simply click **Summarize** again once the quota is freed. This counter
 accounts for every request sent to Gemini, whether it succeeds or fails, to
 stay true to the quota actually consumed; while a request is awaiting its
-response (up to several minutes for a large book), a "(+1 pending)"
+response (up to several minutes for a large book), a "(+1 in progress)"
 indicator appears next to the daily request counter to show it was indeed
 sent. This tracking is **local to the application**: it does not reflect
 actual usage if the same API key is used elsewhere in parallel (another
