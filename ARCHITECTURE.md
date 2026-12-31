@@ -1228,6 +1228,14 @@ sauvegarde JSON et/ou export PDF.
     La même consigne de formatage que l'élément 2 a été ajoutée à l'élément 4
     dans les 4 templates par défaut (`DEFAULT_FULL_REPORT_PROMPT`/`_EN` et
     `DEFAULT_CONSOLIDATION_PROMPT`/`_EN`).
+  - **Astérisques autour des titres d'œuvres (constaté le 2026-12-31 avec
+    gemini-4-hydrogen)** : malgré "n'utilise aucune autre mise en forme
+    Markdown", Gemini écrivait `*Titre*`, affiché tel quel. Les 4
+    mêmes templates ont donc un paragraphe dédié juste avant le format JSON
+    (interdiction dans les quatre champs, exemple correct et interdit) et un
+    rappel dans la phrase finale ; les 2 prompts `chapter_summary` l'interdisent
+    aussi. Interpréter `*texte*` à l'affichage a été écarté par l'utilisateur
+    (toujours un cas non prévu, voir `_set_display_text()`).
   - **Arrêt prématuré sans erreur (constaté le 2026-07-22 avec gemini-3.6-flash)** :
     `DEFAULT_FULL_REPORT_PROMPT`/`_EN` et `DEFAULT_CONSOLIDATION_PROMPT`/`_EN`
     demandent 4 éléments (`summary`, `detailed_summary`, `characters`,

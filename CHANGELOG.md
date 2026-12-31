@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.6.3] - 2026-12-31 - Moins d'astérisques parasites dans les fiches
+
+- Gemini entourait parfois les titres d'œuvres d'astérisques, affichés tels quels dans la fiche : les prompts par défaut (français et anglais) l'interdisent désormais explicitement. Un prompt personnalisé n'est pas modifié.
+
 ## [1.6.2] - 2026-12-29 - Messages plus clairs pendant la génération
 
 - Quand les filtres de sécurité de Gemini interrompent une réponse en cours de rédaction (`SAFETY`), le message d'erreur n'affirme plus que le blocage est définitif : il indique qu'un nouvel essai peut aboutir et, pour un livre traité en plusieurs lots, propose de reprendre la génération là où elle s'était arrêtée. Le message définitif reste affiché pour les contenus que Gemini refuse systématiquement (`PROHIBITED_CONTENT`).

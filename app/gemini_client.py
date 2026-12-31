@@ -697,6 +697,15 @@ titre de section doit être seul sur sa ligne et commencer par "## " (par exempl
 principaux"), ou "### " pour un sous-titre ; n'utilise aucune autre mise en forme Markdown dans le \
 texte.
 
+INTERDICTION ABSOLUE des astérisques et de toute autre marque d'italique ou de gras (*texte*, \
+**texte**, _texte_), dans les quatre champs sans exception : l'application qui affiche ta réponse ne \
+les interprète pas, le lecteur verrait donc les astérisques eux-mêmes au milieu des phrases. Cela \
+vaut en particulier pour les titres d'œuvres (livres, films, séries), les noms de vaisseaux ou de \
+lieux, les mots étrangers et les mots sur lesquels tu voudrais insister : écris-les en texte \
+ordinaire, avec leurs seules majuscules. Écris un titre d'œuvre ainsi : Titre du livre. Ne \
+l'écris jamais ainsi : *Titre du livre*. Les seules marques autorisées sont "## " et "### " en \
+début de ligne, pour les titres de section du résumé détaillé et de l'analyse.
+
 Réponds STRICTEMENT avec un objet JSON valide, sans aucun texte avant ou après, ni fences \
 markdown, au format exact. Les quatre champs ci-dessous sont tous obligatoires : ne renvoie \
 jamais "characters" vide ou "analysis" vide, quel que soit le nombre de mots déjà produits pour \
@@ -722,7 +731,8 @@ Texte du livre :
 ---
 
 Réponds uniquement avec l'objet JSON, avec les quatre champs "summary", "detailed_summary", \
-"characters" et "analysis" tous renseignés, dans un seul et unique objet JSON."""
+"characters" et "analysis" tous renseignés, dans un seul et unique objet JSON, et sans \
+aucun astérisque dans le texte."""
 
 
 DEFAULT_CHAPTER_SUMMARY_PROMPT = """Tu résumes des chapitres du livre "{book_title}" de {author}.
@@ -734,7 +744,7 @@ importants (scènes clés, dialogues marquants, évolution des personnages). Ces
 ensuite fusionnés avec ceux des autres lots de chapitres : ne les brade pas en une liste \
 télégraphique, développe chacun sur au moins 300 mots (davantage si le chapitre est riche en \
 événements), sans limite maximale. Rédige chaque résumé en texte brut, sans aucune mise en \
-forme Markdown.
+forme Markdown ni aucun astérisque, y compris autour des titres d'œuvres.
 
 Chapitres :
 ---
@@ -800,6 +810,15 @@ titre de section doit être seul sur sa ligne et commencer par "## " (par exempl
 principaux"), ou "### " pour un sous-titre ; n'utilise aucune autre mise en forme Markdown dans le \
 texte.
 
+INTERDICTION ABSOLUE des astérisques et de toute autre marque d'italique ou de gras (*texte*, \
+**texte**, _texte_), dans les quatre champs sans exception : l'application qui affiche ta réponse ne \
+les interprète pas, le lecteur verrait donc les astérisques eux-mêmes au milieu des phrases. Cela \
+vaut en particulier pour les titres d'œuvres (livres, films, séries), les noms de vaisseaux ou de \
+lieux, les mots étrangers et les mots sur lesquels tu voudrais insister : écris-les en texte \
+ordinaire, avec leurs seules majuscules. Écris un titre d'œuvre ainsi : Titre du livre. Ne \
+l'écris jamais ainsi : *Titre du livre*. Les seules marques autorisées sont "## " et "### " en \
+début de ligne, pour les titres de section du résumé détaillé et de l'analyse.
+
 Réponds STRICTEMENT avec un objet JSON valide, sans aucun texte avant ou après, ni fences \
 markdown, au format exact. Les quatre champs ci-dessous sont tous obligatoires : ne renvoie \
 jamais "characters" vide ou "analysis" vide, quel que soit le nombre de mots déjà produits pour \
@@ -817,7 +836,7 @@ si l'un d'eux manque ou est vide, complète-le avant de conclure :
 }}
 
 Réponds uniquement avec l'objet JSON, avec les quatre champs "summary", "detailed_summary", \
-"characters" et "analysis" tous renseignés."""
+"characters" et "analysis" tous renseignés, et sans aucun astérisque dans le texte."""
 
 
 DEFAULT_FULL_REPORT_PROMPT_EN = """You are an expert literary assistant. Here is the full text of a book \
@@ -861,6 +880,15 @@ covering the main themes, the writing style and narrative construction, then the
 section heading must stand alone on its own line and start with "## " (for example "## Main \
 themes"), or "### " for a subheading; do not use any other Markdown formatting in the text.
 
+Asterisks and any other italic or bold markers (*text*, **text**, _text_) are STRICTLY FORBIDDEN, in \
+all four fields without exception: the application displaying your answer does not interpret them, so \
+the reader would see the asterisks themselves in the middle of sentences. This applies in particular \
+to titles of works (books, films, series), names of ships or places, foreign words, and words you \
+would like to emphasize: write them as ordinary text, with their capital letters only. Write \
+the title of a work like this: Book Title. Never write it like this: *Book Title*. The only markers \
+allowed are "## " and "### " at the start of a line, for the section headings of the detailed \
+summary and the analysis.
+
 Respond STRICTLY with a valid JSON object, with no text whatsoever before or after, no markdown \
 fences, in the exact format. All four fields below are mandatory: never return an empty \
 "characters" or an empty "analysis", no matter how many words you have already produced for the \
@@ -885,7 +913,8 @@ Book text:
 ---
 
 Respond only with the JSON object, with all four fields "summary", "detailed_summary", \
-"characters" and "analysis" filled in, in a single JSON object."""
+"characters" and "analysis" filled in, in a single JSON object, and without any asterisk in \
+the text."""
 
 
 DEFAULT_CHAPTER_SUMMARY_PROMPT_EN = """You are summarizing chapters of the book "{book_title}" by {author}.
@@ -896,7 +925,8 @@ language of the source text. For each chapter, stay faithful to the content, cov
 events and ideas (key scenes, memorable dialogue, character development). These summaries will later \
 be merged with those of other chapter batches: do not shortchange them into a telegraphic list, \
 develop each one to at least 300 words (more if the chapter is rich in events), with no maximum \
-limit. Write each summary in plain text, with no Markdown formatting whatsoever.
+limit. Write each summary in plain text, with no Markdown formatting whatsoever and no \
+asterisks, including around titles of works.
 
 Chapters:
 ---
@@ -958,6 +988,15 @@ covering the main themes, the writing style and narrative construction, then the
 section heading must stand alone on its own line and start with "## " (for example "## Main \
 themes"), or "### " for a subheading; do not use any other Markdown formatting in the text.
 
+Asterisks and any other italic or bold markers (*text*, **text**, _text_) are STRICTLY FORBIDDEN, in \
+all four fields without exception: the application displaying your answer does not interpret them, so \
+the reader would see the asterisks themselves in the middle of sentences. This applies in particular \
+to titles of works (books, films, series), names of ships or places, foreign words, and words you \
+would like to emphasize: write them as ordinary text, with their capital letters only. Write \
+the title of a work like this: Book Title. Never write it like this: *Book Title*. The only markers \
+allowed are "## " and "### " at the start of a line, for the section headings of the detailed \
+summary and the analysis.
+
 Respond STRICTLY with a valid JSON object, with no text whatsoever before or after, no markdown \
 fences, in the exact format. All four fields below are mandatory: never return an empty \
 "characters" or an empty "analysis", no matter how many words you have already produced for the \
@@ -975,7 +1014,7 @@ before concluding:
 }}
 
 Respond only with the JSON object, with all four fields "summary", "detailed_summary", \
-"characters" and "analysis" filled in."""
+"characters" and "analysis" filled in, and without any asterisk in the text."""
 
 
 DEFAULT_PROMPT_TEMPLATES_FR = {

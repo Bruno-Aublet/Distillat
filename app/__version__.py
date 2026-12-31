@@ -1,2 +1,2 @@
 """Numéro de version de Distillat, source unique de vérité."""
-VERSION = "1.6.2"
+VERSION = "1.6.3"
