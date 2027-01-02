@@ -24,7 +24,7 @@ confidentiels.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) (le fichier
 `.zip` à télécharger se trouve tout en bas de la page de la release).
 
-**Version 1.6.3**
+**Version 1.7.0**
 
 Application Windows avec interface PyQt5 pour générer une fiche de lecture
 complète (résumés, personnages, analyse) à partir d'un livre EPUB ou PDF, via
@@ -78,11 +78,25 @@ qualité littéraire d'une intrigue originale.
    Gemini illisible, coupure de connexion...) ou si l'application est fermée
    pendant la génération, les lots déjà résumés sont conservés : redéposer
    le même fichier et recliquer sur **Résumer** reprend directement là où le
-   traitement s'était arrêté. Un ou plusieurs livres peuvent ainsi rester en
+   traitement s'était arrêté. Même si la première requête échoue, le livre reste
+   en attente. Si vous avez modifié le prompt entre-temps,
+   Distillat vous demande s'il faut continuer ou tout recommencer. Un ou plusieurs livres peuvent ainsi rester en
    attente de reprise ; le bouton **Reprises en attente** à côté de
    **Résumer** permet de les retrouver et d'en reprendre un à tout moment.
    Si plusieurs fenêtres de Distillat sont ouvertes en parallèle, un même
    livre ne peut être généré ou repris que dans une seule fenêtre à la fois.
+   Une fiche terminée mais pas encore sauvegardée est conservée dans un
+   brouillon temporaire, effacé dès que vous la sauvegardez ou l'abandonnez :
+   après un plantage, elle se récupère depuis **Reprises en attente**.
+   Pendant la génération, l'onglet **Couverture** affiche la couverture, le
+   titre et l'auteur du livre, barrés de la mention **EN COURS**. Un livre en
+   attente de reprise s'affiche de la même façon dès sa sélection, avec la
+   mention **À REPRENDRE**. Après un échec sans rien à reprendre (livre illisible, par exemple), le livre
+   reste affiché avec la mention **ÉCHEC**. Une barre d'avancement, sous le statut, comporte
+   un segment par requête : vert pour ce qui est fait, bleu animé pour ce qui
+   est en cours, gris pour ce qui reste. Pour un livre volumineux, les lots de
+   chapitres y sont séparés de la rédaction finale. En cas d'échec, le segment
+   concerné passe en rouge.
 3. Le résultat (toujours dans la langue actuellement choisie pour
    l'interface, quelle que soit la langue du livre - voir
    [Langue de l'interface et des fiches](#langue-de-linterface-et-des-fiches))
@@ -104,10 +118,16 @@ qualité littéraire d'une intrigue originale.
    fiche affichée n'a pas été sauvegardée, l'application demande confirmation
    avant de la remplacer ou de se fermer.
 
+Raccourcis clavier : **Ctrl+O** ouvre un livre ou une fiche, **Ctrl+S**
+sauvegarde la fiche affichée, **Ctrl+F** cherche un texte dans l'onglet
+affiché (sauf Couverture). Dans la recherche, Entrée passe au résultat
+suivant, Maj+Entrée au précédent, et Échap ferme la barre.
+
 Dans l'Explorateur Windows, les fiches `.dstl` qui ont une couverture
 l'affichent comme miniature (vues « Icônes moyennes » et plus grandes, et
 volet de visualisation). Les vues « Liste » et « Détails » gardent l'icône
-habituelle. Cette fonction est activée automatiquement au premier lancement
+habituelle. Un récapitulatif de série montre trois de ses couvertures en
+éventail, avec un bandeau rouge « SÉRIE ». Cette fonction est activée automatiquement au premier lancement
 de Distillat, sans droits administrateur, et continue de fonctionner même si
 le dossier de l'application est déplacé ou remplacé.
 
@@ -130,7 +150,64 @@ modifier les prompts envoyés à Gemini, chacun réinitialisable
 indépendamment des autres. Ils fonctionnent tels quels : les modifier reste
 possible mais à vos risques et périls, comme le rappelle un avertissement
 dans la fenêtre. Un prompt personnalisé est enregistré séparément pour
-chaque langue de l'interface.
+chaque langue de l'interface. Deux boutons séparent les prompts d'un livre
+(en bleu) et ceux d'une série (en rouge).
+
+## Bibliothèque
+
+Le bouton **Bibliothèque** ouvre une fenêtre où les fiches sont posées sur des
+étagères, avec leur couverture, leur titre et leur auteur. Un double-clic ouvre
+la fiche dans la fenêtre principale (ou dans une autre si une génération est en
+cours).
+
+- **Remplir la bibliothèque :** à la première ouverture, Distillat demande dans
+  quel dossier sont vos fiches (étape facultative). Vous pouvez ensuite ajouter
+  d'autres dossiers, ou déposer des fiches et des dossiers sur la fenêtre.
+  Chaque nouvelle fiche sauvegardée s'ajoute toute seule. **Chercher de
+  nouvelles fiches** relit vos dossiers et propose ce qui manque.
+- **Groupes :** les fiches sont classées par dossier, ou par auteur si elles ne
+  sont dans aucun sous-dossier. Vous pouvez créer vos propres groupes, y
+  déposer des livres avec la souris (un livre peut être dans plusieurs
+  groupes), renommer ou supprimer n'importe quel
+  groupe (clic droit). Un groupe peut contenir des sous-groupes : un dossier
+  rangé dans un autre en devient un, et le bouton **Sous-groupe : Créer**
+  ou le clic droit permet d'en créer.
+  Supprimer un groupe supprime aussi ses sous-groupes, après un avertissement,
+  mais jamais leurs livres. **Tous les livres** les contient toujours tous.
+- **Enlever un livre** (clic droit, ou touche Suppr ou Retour arrière : du groupe affiché, ou de la
+  bibliothèque dans **Tous les livres**, après confirmation) ne supprime jamais son fichier. Les deux
+  flèches, ou Ctrl+Z et Ctrl+Y, annulent et refont vos actions jusqu'à la
+  fermeture de Distillat.
+
+La bibliothèque est un fichier séparé des fiches : si une fiche est déplacée ou
+effacée, son livre reste visible. Redéposez une fiche déplacée sur la fenêtre
+pour que Distillat retienne son nouvel emplacement.
+
+### Récapitulatif de série
+
+Distillat peut résumer toute une série à partir de vos fiches, par exemple pour
+vous la remettre en tête avant le prochain tome. Les livres ne sont pas relus.
+
+1. Dans la bibliothèque, ouvrez un groupe, sélectionnez au besoin les livres
+   voulus (sinon tout le groupe est pris), puis cliquez sur **Récapitulatif de
+   série...** (ou clic droit).
+2. Vérifiez le nom de la série, et l'ordre des livres : faites glisser une
+   couverture pour la déplacer. Le nombre de requêtes à Gemini est affiché :
+   une seule jusqu'à 10 livres, sinon une par paquet de 10 livres au plus, et
+   une dernière pour assembler le tout.
+3. Cliquez sur **Lancer le récapitulatif**. Il s'affiche dans la fenêtre
+   principale : les couvertures sur une roue à faire défiler, puis
+   **L'essentiel**, **L'histoire**, **Personnages**, **Intrigues en suspens** et
+   **Analyse**.
+
+Comme une fiche, il est modifiable, se sauvegarde en `.dstl`, s'exporte en PDF,
+et reprend où il en était après un échec : même si la première requête échoue, le
+nom et l'ordre des livres sont gardés dans **Reprises en attente**. Une fois sauvegardé, il est rangé
+dans le groupe d'où il a été lancé. Si vous résumez à nouveau la même série, un
+nom terminé par (2) est proposé, pour garder les deux récapitulatifs. Quand un nouveau tome s'ajoute à la série,
+sélectionnez le récapitulatif et cliquez sur **Mettre à jour le
+récapitulatif** : tout le texte est réécrit, et l'ancien fichier n'est remplacé
+que si vous le confirmez à la sauvegarde.
 
 ## Langue de l'interface et des fiches
 
@@ -149,7 +226,9 @@ sélecteur pour l'indiquer clairement. Une fiche déjà générée reste affich�
 dans sa langue d'origine, indépendamment d'un changement ultérieur de la
 langue de l'interface : ce n'est pas un bug, une fiche n'est jamais retraduite
 automatiquement (ce qui nécessiterait un nouvel appel à l'API Gemini, donc du
-quota supplémentaire).
+quota supplémentaire). De même, une génération interrompue puis reprise se
+termine dans la langue où elle a commencé, indiquée dans la fenêtre **Reprises
+en attente**.
 
 ## Suivi des quotas
 
@@ -284,6 +363,8 @@ lors d'une mise à jour) :
   fiche…**, y compris après redémarrage de l'application (un autre
   emplacement peut toujours être choisi). Si la fiche affichée a été chargée
   depuis un fichier, c'est son dossier d'origine qui est proposé en priorité.
+- **Bibliothèque** : `Documents\Distillat\Bibliotheque\Bibliotheque.dstb`. Copiez
+  ce fichier avec vos fiches pour sauvegarder votre classement.
 - **`LICENSE`**, **`CHANGELOG.md`**, icône, son et fichiers de traduction :
   embarqués à la compilation. Le `LICENSE` et le `CHANGELOG.md` sont
   accessibles depuis le footer de l'application (liens « Code source »,
@@ -323,7 +404,7 @@ its services - avoid submitting sensitive or confidential documents.
 [Releases](https://github.com/Bruno-Aublet/Distillat/releases) page (the
 `.zip` file to download is at the bottom of the release page).
 
-**Version 1.6.3**
+**Version 1.7.0**
 
 Windows application with a PyQt5 interface to generate a complete reading
 report (summaries, characters, analysis) from an EPUB or PDF book, via the
@@ -376,11 +457,22 @@ quality of an original plot.
    response, lost connection...) or the application is closed during
    generation, the batches already summarized are kept: dropping the same file
    again and clicking **Summarize** again resumes exactly where processing
-   had stopped. One or more books can remain waiting to be resumed this
+   had stopped. Even if the first request fails, the book is kept waiting. If you have modified the prompt in the meantime, Distillat asks
+   whether to continue or start over. One or more books can remain waiting to be resumed this
    way; the **Pending resumes** button next to **Summarize** lets you find
    and resume one at any time. If several Distillat windows are open in
    parallel, a given book can only be generated or resumed in one window at
    a time.
+   A finished report that has not been saved yet is kept in a temporary
+   draft, deleted as soon as you save or discard it: after a crash, it can be
+   recovered from the pending resumes window. During generation, the **Cover** tab shows the book's cover, title
+   and author, with **IN PROGRESS** stamped across the cover. A book waiting
+   to be resumed is displayed the same way as soon as it is selected, stamped
+   **TO RESUME**. After a failure with nothing to resume (an unreadable book, for example), the book stays
+   displayed, stamped **FAILED**. A progress bar below the status has one segment per request:
+   green for what is done, animated blue for what is in progress, gray for
+   what remains. For a large book, the chapter batches are separated from the
+   final write-up. If generation fails, the segment concerned turns red.
 3. The result (always in the language currently chosen for
    the interface, regardless of the book's language - see
    [Interface and report language](#interface-and-report-language)) is
@@ -401,9 +493,15 @@ quality of an original plot.
    Windows Explorer. If the displayed report hasn't been saved, the
    application asks for confirmation before replacing it or closing.
 
+Keyboard shortcuts: **Ctrl+O** opens a book or a report, **Ctrl+S** saves the
+displayed report, **Ctrl+F** searches for text in the displayed tab (except
+Cover). While searching, Enter goes to the next result, Shift+Enter to the
+previous one, and Esc closes the bar.
+
 In Windows Explorer, `.dstl` reports that have a cover display it as their
 thumbnail (in "Medium icons" and larger views, and in the preview pane). The
-"List" and "Details" views keep the usual icon. This feature is enabled
+"List" and "Details" views keep the usual icon. A series recap shows three of
+its covers fanned out, with a red "SERIES" banner. This feature is enabled
 automatically on the first launch of Distillat, without administrator rights,
 and keeps working even if the application folder is moved or replaced.
 
@@ -424,7 +522,57 @@ The **Prompts** button opens a window to view and edit the
 prompts sent to Gemini, each independently resettable. They work as-is:
 editing them is possible but at your own risk, as a warning in the window
 reminds you. A custom prompt is stored separately for each interface
-language.
+language. Two buttons separate the prompts for a book (blue) from those for a
+series (red).
+
+## Library
+
+The **Library** button opens a window where the reports stand on shelves, with
+their cover, title and author. Double-click a book to open its report in the
+main window (or in another one if a generation is in progress).
+
+- **Filling the library:** the first time it opens, Distillat asks which folder
+  contains your reports (optional step). You can then add other folders, or drop
+  reports and folders onto the window. Each new report you save is added
+  automatically. **Look for new reports** reads your folders again and offers
+  what is missing.
+- **Groups:** reports are sorted by folder, or by author when they are not in
+  any subfolder. You can create your own groups, drop books into them with the
+  mouse (a book can be in several groups), and rename or delete any group (right-click). A group can contain
+  subgroups: a folder inside another one becomes a subgroup, and you can create
+  some with the **Subgroup: Create** button or a right-click. Deleting a group also deletes its subgroups, after a
+  warning, but never their books. **All books** always
+  contains every book.
+- **Removing a book** (right-click, or the Delete or Backspace key: from the displayed group,
+  or from the library in **All books**, after confirmation) never deletes its file. The two arrows, or
+  Ctrl+Z and Ctrl+Y, undo and redo your actions until Distillat is closed.
+
+The library is a file separate from the reports: if a report is moved or
+deleted, its book stays visible. Drop a moved report onto the window again so
+that Distillat records its new location.
+
+### Series recap
+
+Distillat can summarize a whole series from your reports, for instance to
+refresh your memory before the next volume. The books are not read again.
+
+1. In the library, open a group, select the books you want if needed (otherwise
+   the whole group is used), then click **Series recap...** (or right-click).
+2. Check the series name and the order of the books: drag a cover to move it.
+   The number of requests to Gemini is displayed: only one for up to 10 books,
+   otherwise one per batch of up to 10 books, plus a last one to put everything
+   together.
+3. Click **Start the recap**. The recap is displayed in the main window: the covers on
+   a wheel you can turn, then **The essentials**, **The story**, **Characters**, **Open plot threads** and
+   **Analysis**.
+
+Like a report, it can be edited, saved as `.dstl`, exported to PDF, and resumed
+where it stopped after a failure: even if the first request fails, the name and
+the order of the books are kept in **Pending resumes**. Once saved, it is placed in the group it was
+started from. If you summarize the same series again, a name ending in (2) is
+suggested, so that both recaps are kept. When a new volume joins the series, select the recap and click
+**Update the recap**: the whole text is rewritten, and the old file is only replaced if
+you confirm it when saving.
 
 ## Interface and report language
 
@@ -443,7 +591,9 @@ the selector to make this clear. An already generated report keeps
 displaying in its original language, regardless of a later change to the
 interface language: this is not a bug, a report is never automatically
 retranslated (which would require a new call to the Gemini API, and
-therefore additional quota).
+therefore additional quota). Likewise, an interrupted generation that is
+resumed finishes in the language it started in, shown in the pending resumes
+window.
 
 ## Quota tracking
 
@@ -569,6 +719,8 @@ update):
   **Export to .pdf**, and **Load a report…**, including after restarting the
   application (another location can always be chosen). If the displayed
   report was loaded from a file, its original folder is offered first.
+- **Library**: `Documents\Distillat\Bibliotheque\Bibliotheque.dstb`. Copy this
+  file along with your reports to back up your sorting.
 - **`LICENSE`**, **`CHANGELOG.md`**, application icon, sound, and
   translation files: bundled at compile time. The `LICENSE` and
   `CHANGELOG.md` are accessible from the application's footer ("Source

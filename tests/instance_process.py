@@ -27,8 +27,9 @@ def _reply(value) -> None:
 
 
 def main() -> None:
-    for kind in ("warning", "critical", "information"):
+    for kind in ("warning", "critical"):
         setattr(QMessageBox, kind, lambda *args, **kwargs: MESSAGES.append(str(args[2])))
+    main_window.show_information = lambda parent, title, text: MESSAGES.append(text)
     main_window.check_for_updates_on_startup = lambda window: None
     # Le faux gestionnaire de clés n'est pas partagé entre les processus.
     for profile in config.list_profiles():

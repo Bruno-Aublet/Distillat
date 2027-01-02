@@ -59,10 +59,11 @@ class GeminiErrorTests(DistillatTestCase):
         _, _, _, tracker = self.generate([BATCH_REPLY, _error(503)])
         self.assertEqual(tracker.snapshot().requests_today, 2)
 
-    def test_error_on_the_first_batch_leaves_nothing_to_resume(self):
+    def test_error_on_the_first_batch_keeps_the_book(self):
         status, _, _, _ = self.generate([_error(503)])
-        self.assertEqual(status, "failed")
-        self.assertIsNone(self.saved_state())
+        state = self.saved_state()
+        self.assertEqual((status, state.batches_done, state.batches_total, state.token_count), ("failed", 0, 3, 450_000))
+        self.assertEqual([chapters for chapters, _ in state.batches], [[["c0", "x"]], [["c1", "x"]], [["c2", "x"]]])
 
     def test_blocked_content(self):
         usage = SimpleNamespace(prompt_token_count=1, candidates_token_count=None)

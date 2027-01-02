@@ -281,10 +281,10 @@ def acquire_book_lock(book_hash: str) -> bool:
     """Réserve la génération de ce livre pour le processus courant, pris par
     SummarizeWorker.run() juste après le calcul du hash (seul moment où il
     est connu pour une première génération, l'extraction ayant lieu dans le
-    worker) et avant tout appel à Gemini, puis libéré en fin de génération
-    (succès comme échec : un échec partiel réécrit l'état de reprise avant
-    de libérer, la reprise redevenant alors disponible pour n'importe quelle
-    instance). Un crash laisse un verrou orphelin, démasqué par
+    worker) et avant tout appel à Gemini, puis libéré en cas d'échec (un échec
+    partiel réécrit l'état de reprise avant de libérer, la reprise redevenant
+    alors disponible pour n'importe quelle instance). Après un succès, gardé
+    tant que le brouillon de la fiche existe (MainWindow._discard_draft()). Un crash laisse un verrou orphelin, démasqué par
     _owner_is_alive comme pour les profils."""
     return _acquire_lock(_book_lock_path(book_hash))
 

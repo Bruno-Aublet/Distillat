@@ -86,8 +86,32 @@ class EpubTests(DistillatTestCase):
     def test_missing_title_and_author(self):
         book = parse_epub(self.epub({"a.xhtml": _page("<p>x</p>")}, metadata=""))
         self.assertEqual(
-            (book.book_title, book.author), (tr("book_parsers.unknown_title"), tr("book_parsers.unknown_author"))
+            (book.book_title, book.author), ("livre", tr("book_parsers.unknown_author"))
         )
+
+    def test_title_and_authors_are_read_from_the_metadata(self):
+        cases = (
+            ("<dc:title/><dc:creator> </dc:creator>", ("livre", "Auteur inconnu")),
+            ("<dc:title>T</dc:title><dc:creator>A</dc:creator><dc:creator>B</dc:creator>", ("T", "A, B")),
+            (
+                '<dc:title>T</dc:title><dc:creator xmlns:opf="http://www.idpf.org/2007/opf" opf:role="aut">A</dc:creator>'
+                '<dc:creator xmlns:opf="http://www.idpf.org/2007/opf" opf:role="trl">B</dc:creator>',
+                ("T", "A"),
+            ),
+            (
+                '<dc:title>T</dc:title><dc:creator id="a">A</dc:creator><dc:creator id="b">B</dc:creator>'
+                '<meta refines="#b" property="role" scheme="marc:relators">ill</meta>',
+                ("T", "A"),
+            ),
+            (
+                '<dc:title>T</dc:title><dc:creator id="b">B</dc:creator><meta refines="#b" property="role">edt</meta>',
+                ("T", "B"),
+            ),
+        )
+        for metadata, expected in cases:
+            with self.subTest(metadata):
+                book = parse_epub(self.epub({"a.xhtml": _page("<p>x</p>")}, metadata=metadata))
+                self.assertEqual((book.book_title, book.author), expected)
 
     def test_empty_table_of_contents(self):
         book = parse_epub(self.epub({"a.xhtml": _page("<p>x</p>")}, toc=()))

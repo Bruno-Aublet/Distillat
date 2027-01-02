@@ -8,7 +8,7 @@ from pypdf.errors import FileNotDecryptedError
 
 from app.cover_image import shrink_cover_image
 from app.epub_parser import Chapter, BookContent
-from app.i18n import tr
+from app.i18n import tr, tr_in
 
 PAGES_PER_CHAPTER = 20
 
@@ -46,10 +46,11 @@ def extract_pdf_cover(file_path: str) -> bytes | None:
                 pass
 
 
-def parse_pdf(file_path: str) -> BookContent:
+def parse_pdf(file_path: str, language: str | None = None) -> BookContent:
     """Extrait le texte d'un PDF page par page. Les PDF n'ayant pas de structure
     de chapitres fiable, le contenu est découpé en blocs de PAGES_PER_CHAPTER
-    pages pour permettre le même traitement par lots que pour un EPUB volumineux."""
+    pages pour permettre le même traitement par lots que pour un EPUB volumineux.
+    `language` : langue de la fiche, comme pour parse_epub()."""
     reader = PdfReader(file_path)
 
     try:
@@ -69,9 +70,9 @@ def parse_pdf(file_path: str) -> BookContent:
         first_page = block[0][0]
         last_page = block[-1][0]
         title = (
-            tr("pdf_parser.page_range_title", first_page=first_page, last_page=last_page)
+            tr_in(language, "pdf_parser.page_range_title", first_page=first_page, last_page=last_page)
             if len(block) > 1
-            else tr("pdf_parser.single_page_title", page=first_page)
+            else tr_in(language, "pdf_parser.single_page_title", page=first_page)
         )
         chapters.append(Chapter(title=title, text="\n\n".join(text for _, text in block)))
 
@@ -79,7 +80,9 @@ def parse_pdf(file_path: str) -> BookContent:
 
     metadata = reader.metadata
     book_title = (metadata.title if metadata and metadata.title else None) or Path(file_path).stem
-    author = (metadata.author if metadata and metadata.author else None) or tr("book_parsers.unknown_author")
+    author = (metadata.author if metadata and metadata.author else None) or tr_in(
+        language, "book_parsers.unknown_author"
+    )
 
     return BookContent(
         book_title=book_title,

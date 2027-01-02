@@ -14,7 +14,9 @@ from tests.support import (
 )
 
 from PIL import Image
-from PyQt5.QtWidgets import QDialog, QFileDialog, QLineEdit, QPushButton
+from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QLabel, QLineEdit, QMessageBox, QPushButton
 
 from app import config, i18n, instance_lock, main_window
 from app.__version__ import VERSION
@@ -24,6 +26,9 @@ from app.generation_resume import ResumeState, load_all_resume_states, save_resu
 from app.i18n import tr
 from app.prompts_store import load_custom_prompts, save_custom_prompts
 from app.quota_tracker import QuotaTracker
+
+# La vraie fonction, remplacée par record_messages() dans chaque test.
+SHOW_INFORMATION = main_window.show_information
 
 OTHER_MODEL = next(model.name for model in AVAILABLE_MODELS if model.name != MODEL_NAME)
 
@@ -204,6 +209,39 @@ class ProfilesDialogTests(DistillatTestCase):
         self.assertFalse(instance_lock._lock_path("p1").exists())
         self.assertTrue(instance_lock._lock_path("p2").exists())
 
+    def double_click(self, dialog, row=None):
+        """Double-clic réel sur un profil, ou sous la liste si row est None."""
+        dialog.show()
+        self.addCleanup(dialog.close)
+        widget = dialog.list_widget
+        viewport = widget.viewport()
+        if row is None:
+            position = QPoint(20, viewport.height() - 5)
+            self.assertIsNone(widget.itemAt(position))
+        else:
+            position = widget.visualItemRect(widget.item(row)).center()
+        QTest.mouseClick(viewport, Qt.LeftButton, pos=position)
+        QTest.mouseDClick(viewport, Qt.LeftButton, pos=position)
+
+    def test_double_click_uses_the_profile(self):
+        dialog = self.open(active=self.first)
+        self.double_click(dialog, 1)
+        self.assertEqual([profile["id"] for profile in self.changes], ["p2"])
+        self.assertEqual(self.messages, [])
+
+    def test_double_click_without_effect(self):
+        for row in (0, None):
+            with self.subTest(row=row):
+                dialog = self.open(active=self.first)
+                self.double_click(dialog, row)
+                self.assertEqual((self.changes, self.messages), ([], []))
+
+    def test_double_click_is_refused_during_generation(self):
+        dialog = self.open(active=self.first, generating=True)
+        self.double_click(dialog, 1)
+        self.assertEqual(self.changes, [])
+        self.assertEqual([kind for kind, _ in self.messages], ["warning"])
+
     def test_profile_used_elsewhere_is_protected(self):
         self.patch(instance_lock, "acquire_profile_lock", lambda profile_id: False)
         self.patch(instance_lock, "is_profile_locked_elsewhere", lambda profile_id: True)
@@ -277,6 +315,35 @@ class PendingResumesDialogTests(DistillatTestCase):
         dialog.resume_button.click()
         self.assertEqual(dialog.selected_state.book_path, str(self.book))
         self.assertEqual(dialog.result(), QDialog.Accepted)
+
+    def test_language_of_the_report_is_shown(self):
+        for done, language, expected in (
+            (1, "en", "- langue : English"), (1, "", "résumé(s)"), (0, "en", "aucune requête faite"),
+        ):
+            state = ResumeState(str(self.book), "0" * 64, [], done, 3, language=language)
+            dialog = main_window.PendingResumesDialog([state])
+            self.assertTrue(dialog.list_widget.item(0).text().endswith(expected))
+
+    def test_finished_report_has_its_own_texts(self):
+        draft = ResumeState("disparu.epub", "0" * 64, [], 1, 1, report_json="{}")
+        other = ResumeState(str(self.book), "1" * 64, [], 1, 3)
+        dialog = main_window.PendingResumesDialog([draft, other])
+        self.assertIn("se sont arrêtées avant la fin", dialog.intro_label.text())
+        self.assertEqual(dialog.resume_button.text(), "Récupérer la fiche")
+        self.assertTrue(dialog.resume_button.isEnabled())
+        green = dialog.list_widget.item(0).foreground().color().name()
+        self.assertEqual(green, "#1a7f37")
+        with mock.patch.object(instance_lock, "is_book_locked_elsewhere", lambda book_hash: True):
+            dialog._refresh_locked_states()
+        self.assertNotEqual(dialog.list_widget.item(0).foreground().color().name(), green)
+        dialog._refresh_locked_states()
+        self.assertEqual(dialog.list_widget.item(0).foreground().color().name(), green)
+        dialog.list_widget.setCurrentRow(1)
+        self.assertEqual(dialog.resume_button.text(), "Reprendre la sélection")
+        dialog.delete_button.click()
+        self.assertIn("avant que cette fiche soit sauvegardée", dialog.intro_label.text())
+        dialog = main_window.PendingResumesDialog([draft, draft])
+        self.assertIn("avant que ces fiches soient sauvegardées", dialog.intro_label.text())
 
     def test_missing_book_can_only_be_deleted(self):
         dialog = self.open(self.work_dir / "disparu.epub")
@@ -377,6 +444,7 @@ class MainWindowDialogsTests(DistillatTestCase):
             with self.subTest(button):
                 window = self.window_with_report()
                 window._report_dirty = True
+                window._last_report_source_path = self.work_dir / "fiche.dstl"
                 questions = self.answer_question(tr(f"main_window.unsaved_report_dialog.{button}_button"))
                 self.assertIs(window._confirm_discard_unsaved_report(), continues)
                 self.assertEqual(len(questions), 1)
@@ -391,21 +459,100 @@ class MainWindowDialogsTests(DistillatTestCase):
                 self.assertIs(window.close(), closes)
                 self.assertEqual(window.worker.terminate.called, closes)
 
+    def click_saved_file_link(self):
+        """Clique sur le chemin affiché après un enregistrement. Retourne les
+        textes affichés et les commandes lancées."""
+        texts, commands = [], []
+
+        def click(box):
+            texts.append(box.text())
+            self.assertEqual([button.text() for button in box.buttons()], [tr("main_window.ok_button")])
+            label = box.findChild(QLabel, "qt_msgbox_label")
+            self.assertFalse(label.openExternalLinks())
+            label.linkActivated.emit("#")
+            return 0
+
+        self.patch(QMessageBox, "exec_", click)
+        self.patch(main_window.subprocess, "Popen", commands.append)
+        return texts, commands
+
+    def test_saved_file_link_reacts_to_a_real_click(self):
+        """Fenêtre centrée. Un clic sur le chemin ouvre l'Explorateur sans fermer la
+        fenêtre, que seul le bouton OK ferme. La fenêtre n'est pas affichée :
+        Qt plante en affichant une QMessageBox sans écran (« offscreen »)."""
+        commands, closed = [], []
+
+        def use(box):
+            closed.clear()
+            box.finished.connect(closed.append)
+            label = box.findChild(QLabel, "qt_msgbox_label")
+            box.layout().activate()
+            box.resize(box.sizeHint())
+            box.layout().setGeometry(box.rect())
+            icon = box.findChild(QLabel, "qt_msgboxex_icon_label")
+            buttons = box.findChild(QDialogButtonBox)
+            self.assertTrue(buttons.centerButtons())
+            self.assertEqual(label.alignment(), Qt.AlignCenter)
+            for widget in (icon, label, buttons):
+                self.assertAlmostEqual(widget.geometry().center().x(), box.rect().center().x(), delta=1)
+            self.assertLess(icon.geometry().bottom(), label.y())
+            self.assertLess(label.geometry().bottom(), buttons.y())
+            # Descend dans le texte jusqu'à toucher le lien, sous la première ligne.
+            clicks = 0
+            while not commands and clicks * 4 < label.height():
+                QTest.mouseClick(label, Qt.LeftButton, pos=QPoint(label.width() // 2, clicks * 4))
+                clicks += 1
+            self.assertEqual(len(commands), 1)
+            self.assertGreater(clicks, 1)
+            self.assertEqual(closed, [])
+            (ok_button,) = box.buttons()
+            QTest.mouseClick(ok_button, Qt.LeftButton)
+            self.assertEqual(len(closed), 1)
+            return 0
+
+        self.patch(QMessageBox, "exec_", use)
+        self.patch(main_window.subprocess, "Popen", commands.append)
+        window = self.open_main_window()
+        path = self.work_dir / "fiche.dstl"
+        for message_key in ("report_saved_message", "pdf_saved_message"):
+            with self.subTest(message_key):
+                commands.clear()
+                window._show_file_saved_message(f"main_window.{message_key}", path.as_posix())
+                self.assertEqual(commands, [f'explorer /select,"{path}"'])
+
+    def test_information_shows_the_app_icon(self):
+        boxes = []
+
+        def check(box):
+            boxes.append(box.text())
+            self.assertEqual(box.icon(), QMessageBox.NoIcon)
+            self.assertFalse(box.iconPixmap().isNull())
+            self.assertEqual([button.text() for button in box.buttons()], ["OK"])
+            return 0
+
+        self.patch(QMessageBox, "exec_", check)
+        SHOW_INFORMATION(None, "titre", "texte")
+        self.assertEqual(boxes, ["texte"])
+
     def test_save_then_load_report(self):
-        path = self.work_dir / "fiche"
+        path = self.work_dir / "fiche & co"
         self.choose_file(path)
+        texts, commands = self.click_saved_file_link()
         self.assertTrue(self.window_with_report("mon texte")._on_save_report_clicked())
         self.choose_file(f"{path}.dstl")
         window = self.open_main_window()
         window._on_load_report_clicked()
         self.assertEqual(window.summary_view.toPlainText(), "mon texte")
-        self.assertEqual(self.kinds(), ["information"])
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(commands, [f'explorer /select,"{path}.dstl"'])
+        self.assertIn("fiche &amp; co.dstl</a>", texts[0])
 
     def test_overwriting_another_report_must_be_confirmed(self):
         path = self.work_dir / "autre.dstl"
         _report("ancienne").save(path)
         self.choose_file(path)
         window = self.window_with_report("nouvelle")
+        self.patch(window, "_show_file_saved_message", lambda *args: None)
         for button, expected in (("no", "ancienne"), ("yes", "nouvelle")):
             with self.subTest(button):
                 questions = self.answer_question(tr(f"main_window.{button}"))
@@ -426,9 +573,12 @@ class MainWindowDialogsTests(DistillatTestCase):
 
     def test_pdf_export(self):
         self.choose_file(self.work_dir / "fiche")
+        texts, commands = self.click_saved_file_link()
         self.window_with_report()._on_save_clicked()
         self.assertTrue((self.work_dir / "fiche.pdf").read_bytes().startswith(b"%PDF"))
-        self.assertEqual(self.kinds(), ["information"])
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(len(texts), 1)
+        self.assertEqual(commands, [f'explorer /select,"{self.work_dir / "fiche.pdf"}"'])
 
     def test_old_reports_are_renamed(self):
         for name in ("a", "b", "sous/c"):

@@ -39,7 +39,7 @@ sauvegarde JSON et/ou export PDF.
 
   Le splash n'est affiché que juste avant `MainWindow(...)`, une fois établi
   que cette instance va effectivement créer une fenêtre (donc jamais dans les
-  cas `_route_to_empty_instance()` réussi ou limite de 4 instances atteinte
+  cas `route_to_empty_instance()` réussi ou limite de 4 instances atteinte
   ci-dessous, qui rendent la main sans fenêtre) ; il est fermé via
   `splash.finish(window)` dès que `MainWindow` est construite, sans délai
   minimal artificiel.
@@ -47,7 +47,9 @@ sauvegarde JSON et/ou export PDF.
   Si un chemin de fiche est passé en argument (`sys.argv[1]`, terminant par
   `.dstl` ou `.distillat.json` - cas d'un double-clic Windows sur une fiche,
   voir `config.ensure_dstl_file_association()`), `_detect_report_argument()`
-  le détecte et `_route_to_empty_instance()` tente de le transmettre à une
+  le détecte et `instance_routing.route_to_empty_instance()` (module
+  séparé de `main.py` depuis l'ajout de la bibliothèque, qui s'en sert aussi)
+  tente de le transmettre à une
   instance Distillat déjà vivante (`instance_lock.list_alive_instance_pids()`)
   dont l'écran d'accueil est libre, avant de démarrer une nouvelle instance :
   - Réserve chaque PID candidat via
@@ -74,10 +76,19 @@ sauvegarde JSON et/ou export PDF.
     normalement avec `MainWindow(initial_report_path=path)`, qui charge la
     fiche juste après `_build_ui()` via `_load_report_from_path()` (même
     méthode que le chargement manuel, migration `.distillat.json` incluse).
+
+  Un récapitulatif de série à lancer dans une autre fenêtre suit le même
+  chemin : argument `--series=<hash>` (`_detect_series_argument()`), ou messages
+  `"can_start_series?"` puis `"start_series:<hash>"` vers une fenêtre vide qui a
+  un profil (`instance_routing.route_series_to_free_instance()`). Le contenu
+  passe par l'état de reprise enregistré sous ce hash.
 - **`app/worker.py`** (`SummarizeWorker`, `QThread`) : exécute extraction du
   livre + appel Gemini hors du thread UI, pour ne pas geler l'interface.
-  Émet des signaux Qt (`progress`, `quota_updated`, `finished_ok`, `failed`)
-  consommés par `MainWindow`. Juste après le calcul du hash du livre (seul
+  Émet des signaux Qt (`progress`, `quota_updated`, `book_loaded`,
+  `finished_ok`, `failed`) consommés par `MainWindow`. `book_loaded` (ajouté le
+  2027-01-02) transmet le `BookContent` une fois le livre lu et son verrou
+  obtenu, avant tout appel à Gemini, pour une première génération comme pour
+  une reprise. Juste après le calcul du hash du livre (seul
   moment où il est connu pour une première génération, l'extraction ayant
   lieu ici) et avant tout appel à Gemini, `run()` prend le verrou de livre
   (`instance_lock.acquire_book_lock()`, ajouté le 2026-07-22) : si une autre
@@ -85,8 +96,9 @@ sauvegarde JSON et/ou export PDF.
   immédiatement (`failed` avec `error_kind` `"book_locked"`, aucun appel API)
   au lieu de consommer du quota en double pour la même fiche et d'écraser
   tour à tour le même fichier de reprise. Le verrou est libéré dans le
-  `finally` de `run()` (succès comme échec, après la sauvegarde éventuelle de
-  l'état de reprise), et `locked_book_hash` (champ public, `None` hors
+  `finally` de `run()` en cas d'échec (après la sauvegarde éventuelle de
+  l'état de reprise) ; en cas de succès, il passe à `MainWindow` avec le
+  brouillon de la fiche (`draft_book_hash`, voir `app/generation_resume.py`), et `locked_book_hash` (champ public, `None` hors
   détention) permet à `main_window._confirm_abort_running_generation()` de le
   libérer après un `terminate()`, qui court-circuite ce `finally`.
 
@@ -116,6 +128,14 @@ sauvegarde JSON et/ou export PDF.
     Toute nouvelle image sous `icons/` ajoutée par ce biais doit aussi être
     déclarée dans les `datas` de `distillat.spec`, sans quoi elle ne serait
     pas trouvée en mode compilé (fichier absent de `_MEIPASS`).
+  - `get_library_path()` : `Documents\Distillat\Bibliotheque\Bibliotheque.dstb`,
+    dans tous les modes de lancement. Ne crée ni dossier ni fichier.
+    L'extension `.dstb` n'est volontairement pas déclarée dans Windows,
+    contrairement à `.dstl` (décision du 2027-01-02) : il n'existe qu'une seule
+    bibliothèque, que Distillat trouve et ouvre lui-même, et un double-clic sur
+    une copie de sauvegarde laisserait croire que c'est elle qui s'ouvre.
+    `get_undo_icon_path()`/`get_redo_icon_path()` : flèches vertes reprises de
+    MosaicView (`icons/BTN_Batch_Undo.png`, `BTN_Batch_Redo.png`).
   - `copy_sample_reports()` (appelée depuis `main.py` à chaque démarrage) :
     copie dans `get_reports_dir()` les fiches d'exemple `*.dstl` du
     dossier `Fiches/` du projet, embarqué sous `get_resource_dir()/Fiches` en
@@ -362,7 +382,7 @@ sauvegarde JSON et/ou export PDF.
     mémorisé qui n'existe plus (supprimé, périphérique amovible débranché...)
     est traité comme absent (`None`), sans jamais lever d'erreur. Consommé par
     `main_window._default_save_dir()` (fiche), `_default_pdf_dir()` (PDF),
-    `_on_set_cover_manually()` (couverture) et `DropZone.mousePressEvent()`
+    `_on_set_cover_manually()` (couverture) et `DropZone.browse()`
     (zone de dépôt) ; les deux premiers gardent la priorité au dossier de la
     fiche actuellement ouverte si elle en a un. Le dossier est mémorisé à
     chaque sauvegarde/chargement/choix réussi, pas seulement au premier
@@ -438,7 +458,8 @@ sauvegarde JSON et/ou export PDF.
   réécrirait tour à tour le même fichier `.generation_resume_<hash>.json`
   avec sa propre progression, en "dernier qui écrit gagne"). Pris par
   `SummarizeWorker.run()` juste après le calcul du hash et avant tout appel à
-  Gemini, libéré dans son `finally` (ou par
+  Gemini, libéré dans son `finally` en cas d'échec, par
+  `MainWindow._discard_draft()` en cas de succès (ou par
   `main_window._confirm_abort_running_generation()` après un `terminate()`) ;
   `is_book_locked_elsewhere()` (lecture seule, mêmes raisons que
   `is_profile_locked_elsewhere()`) sert au rafraîchissement en direct de
@@ -529,11 +550,26 @@ sauvegarde JSON et/ou export PDF.
   alors tous les textes statiques déjà construits. `tr(key, **kwargs)` résout
   une clé (ex. `"main_window.save_button"`) dans la langue actuellement
   chargée ; toutes les clés existent dans les 2 langues dès leur création,
-  donc pas de mécanisme de repli par clé manquante.
+  donc pas de mécanisme de repli par clé manquante. `tr_in(language, key,
+  **kwargs)` (2027-01-02) fait de même dans une langue donnée, pour les textes
+  qui suivent la langue de la fiche et non celle de l'interface.
+  `install_qt_menu_translator(app)` (appelé par `main.py` juste après la
+  création de `QApplication`) installe un `QTranslator` qui traduit les menus
+  contextuels intégrés de Qt (Annuler/Copier/Coller des champs de texte,
+  adresse d'un lien, champs numériques, barres de défilement), sinon affichés
+  en anglais. Ses textes viennent de la section `qt_menus` de
+  `locales/*.json`, dont les clés sont les textes anglais d'origine de Qt (à
+  ne pas modifier, `&` compris). Il ne couvre que les classes listées dans
+  `_QT_MENU_CONTEXTS` : les boutons standard Qt restent non traduits, la
+  règle 3 de `CLAUDE.md` s'applique toujours.
 
 - **`app/epub_parser.py`** : extrait texte + table des matières d'un EPUB via
   `ebooklib`/`BeautifulSoup`. Découpe par chapitre (titre pris dans la TOC, ou
-  un titre de repli traduit à défaut) ; extrait la couverture. Retourne
+  un titre de repli traduit à défaut) ; extrait la couverture. Titre absent ou
+  vide : nom du fichier, comme pour un PDF. `_get_authors()` garde tous les
+  auteurs, séparés par des virgules, sauf ceux dont l'EPUB précise un autre rôle
+  que `aut` (attribut `opf:role` en EPUB 2, `<meta property="role">` en EPUB 3) ;
+  si aucun auteur ne reste, tous les noms sont gardés (2027-01-02). Retourne
   un `BookContent` (titre, auteur, texte intégral, liste de `Chapter`,
   couverture). `_check_uncompressed_size()` (appelée en tout premier par
   `parse_epub()`, ajoutée à l'audit de sécurité du 2026-07-22) lit uniquement
@@ -607,7 +643,9 @@ sauvegarde JSON et/ou export PDF.
   fiches JSON inutilement lourdes. `shrink_cover_image()` absorbe
   `UnidentifiedImageError`/`OSError`/`Image.DecompressionBombError` (renvoie
   les bytes d'origine) : une couverture illisible ou piégée ne doit jamais
-  faire échouer tout le parsing du livre.
+  faire échouer tout le parsing du livre. `cover_thumbnail()` produit la petite
+  version (400 px de haut) gardée par la bibliothèque, ou `None` si l'image est
+  illisible.
 
 - **`shell_thumbnail/`** (gestionnaire de miniatures `.dstl` de
   l'Explorateur, C++ natif, enregistré par
@@ -621,7 +659,7 @@ sauvegarde JSON et/ou export PDF.
     clé JSON `"cover_image_base64"` (ignorée si ses guillemets sont échappés,
     c'est-à-dire si elle apparaît dans un texte de la fiche), applique le
     même plafond de 20 millions de caractères que
-    `book_report._MAX_COVER_B64_LENGTH`, décode le base64
+    `book_report.MAX_COVER_B64_LENGTH`, décode le base64
     (`CryptStringToBinaryA`) puis l'image via WIC (JPEG et tout autre format
     reconnu par Windows, au cas où une couverture n'aurait pas été
     recompressée par `shrink_cover_image()`), la réduit (jamais
@@ -746,6 +784,16 @@ sauvegarde JSON et/ou export PDF.
       personnages/analyse : cette simplification est volontaire, voir
       l'historique de conversation du 2026-07-19 si une réintroduction de
       complexité est envisagée.
+      - **Chapitre trop long (2027-01-02)** : un chapitre dépassant à lui seul
+        `max_tokens_per_request` (ex. EPUB dont tout le texte tient dans une
+        page) est découpé par `_split_oversized_chapter()` en parties titrées
+        "... (partie 1/3)", traitées ensuite comme des chapitres. Coupure entre
+        deux paragraphes, à défaut entre deux mots (`_cut_text()`) ; une partie
+        encore trop longue est redécoupée. Avant, il partait en une seule
+        requête, refusée à chaque essai (429). Sa première partie ouvre
+        toujours un nouveau lot : ne pas la joindre au lot précédent, ce qui
+        décalerait les lots déjà faits d'une reprise enregistrée avant ce
+        découpage.
       - **Chapitres omis par Gemini (2026-12-15)** : si un lot renvoie un
         nombre d'entrées différent du nombre de chapitres,
         `_parse_chapter_summaries_batch_json()` réaligne par titre
@@ -800,9 +848,10 @@ sauvegarde JSON et/ou export PDF.
       permettent de reprendre à partir d'un lot donné sans reformuler les
       précédents ; `resume_token_count` (2026-08-07) évite en particulier de
       recompter les tokens du texte intégral du livre (`count_tokens()`,
-      calcul local sans appel API, mais dont le résultat conditionne le
+      dont le résultat conditionne le
       découpage en lots et l'affichage de progression) à chaque reprise,
-      puisqu'il est déjà connu depuis la tentative précédente. Voir
+      puisqu'il est déjà connu depuis la tentative précédente, et
+      `resume_batches` (2027-01-02) de recompter chaque chapitre. Voir
       `app/generation_resume.py` (persistance de cet état
       dans `.generation_resume_<hash>.json`, un fichier par livre, dossier de
       config, lié au livre par hash SHA-256 du texte extrait) et
@@ -813,8 +862,9 @@ sauvegarde JSON et/ou export PDF.
       aussi sauvegardé après chaque lot réussi (paramètre `on_batch_done` de
       `generate_book_report()`, fourni par `SummarizeWorker.run()`) : une
       fermeture ou un plantage de l'application ne passe par aucune
-      exception, donc jamais par `PartialGenerationError`. L'état est effacé
-      en fin de génération réussie, comme pour une reprise. Depuis le 2026-07-22 (choix de modèle
+      exception, donc jamais par `PartialGenerationError`. L'état est remplacé
+      par un brouillon en fin de génération réussie, reprise ou non (voir
+      `app/generation_resume.py`). Depuis le 2026-07-22 (choix de modèle
       par profil), `ResumeState`/le JSON persisté incluent aussi le modèle
       utilisé pour cette génération (`model`, repli sur `MODEL_NAME` si absent
       d'un ancien fichier) : `worker.SummarizeWorker.run()` fait primer ce
@@ -1204,11 +1254,12 @@ sauvegarde JSON et/ou export PDF.
     nativement (pas une traduction mot à mot du français) et verrouille la
     sortie en anglais ("ALWAYS IN ENGLISH"), symétrique au "TOUJOURS EN
     FRANÇAIS" du prompt français : la langue de sortie demandée à Gemini suit
-    toujours la langue de l'UI au moment de la génération. Les deux jeux de
+    la langue de l'UI au début de la génération, conservée en cas de reprise
+    (paramètre `language`, voir `ResumeState`). Les deux jeux de
     prompts ont exactement les mêmes placeholders `.format()` (ex.
     `{book_title}`, `{full_text}`, `{chapter_summaries}`) : à vérifier à
     chaque modification d'un des deux prompts, sous peine de `KeyError` selon
-    la langue active. `_get_prompt_template()` renvoie le prompt personnalisé
+    la langue de la fiche. `_get_prompt_template()` renvoie le prompt personnalisé
     par l'utilisateur pour cette langue (via `app/prompts_store.py`) s'il
     existe, sinon le défaut de cette langue. `_format_prompt_template()`
     centralise l'appel à `.format()` pour les 3 prompts et traduit un
@@ -1309,7 +1360,7 @@ sauvegarde JSON et/ou export PDF.
     ce n'est en revanche plus le cas pour de simples champs vides, qui
     n'interrompent plus la génération.
     Le marqueur de titre de chapitre inséré par `_chapters_batch_text()`
-    (`[[[TITRE: ...]]]`/`[[[TITLE: ...]]]`) suit aussi la langue active, pour
+    (`[[[TITRE: ...]]]`/`[[[TITLE: ...]]]`) suit aussi la langue de la fiche, pour
     rester cohérent avec celui annoncé dans le prompt de résumé de lot.
   - **Résumé détaillé écrasé par le rappel du tome précédent (constaté le
     2026-07-30 sur le tome 2 d'une série, gemini-3.6-flash)** : contrairement
@@ -1474,6 +1525,55 @@ sauvegarde JSON et/ou export PDF.
   (2026-07-22, voir `app/instance_lock.py` et `app/worker.py`) : sans lui,
   chaque instance réécrivait tour à tour ce même fichier avec sa propre
   progression en cas de nouvel échec partiel.
+  Depuis le 2027-01-02, l'état contient aussi `book_title`, `author` et
+  `cover_image` (`cover_image_base64` dans le JSON), pour afficher le livre dès
+  sa sélection sans relire le fichier source. Absents d'un état plus ancien
+  (livre alors non affiché avant le clic sur "Résumer") ; une couverture abîmée
+  est ignorée sans faire perdre les lots déjà résumés.
+  `language` (2027-01-02) : langue dans laquelle la génération a commencé, et se
+  termine même si l'interface a changé de langue (prompts, titres de repli,
+  repère des chapitres). `SummarizeWorker.run()` relit aussi le livre dans cette
+  langue : les titres de repli ("Chapitre 1", "Pages 1-20") font partie du texte
+  haché, donc un changement de langue faisait sinon repartir la génération de
+  zéro sans prévenir. Vide dans un état plus ancien : langue de l'interface.
+  **Dès le lancement (2027-01-02)** : pour un livre aussi, l'état est écrit
+  avant la première requête, puis complété une fois le livre compté et découpé
+  (`on_ready` de `generate_book_report()`) : `token_count`, et `batches` (titre,
+  texte et tokens de chaque lot), pour ne rien recompter ni redécouper à la
+  relance. `batches_total` vaut 0 pour un livre en une seule requête. Tant
+  qu'aucun lot n'est fait, le modèle du profil et la langue de l'interface au
+  moment de relancer s'appliquent : avec un autre modèle ou une autre langue,
+  tout est recompté. Un brouillon pas encore récupéré n'est jamais écrasé par
+  un état sans lot fait. L'état est aussi cherché par hash si le livre a été
+  déplacé, sans quoi ce premier enregistrement effacerait ses lots déjà faits.
+  **Brouillon (2027-01-02)** : à la fin d'une génération, `SummarizeWorker`
+  remplace l'état de reprise par la fiche terminée (`report_json`, même fichier,
+  aussi pour un livre en une seule requête), pour qu'un plantage avant la
+  sauvegarde ne fasse pas perdre les requêtes consommées.
+  `MainWindow._discard_draft()` l'efface (`clear_draft()`, sans Corbeille)
+  quand la fiche est sauvegardée, fermée ou remplacée. Le verrou du livre
+  reste pris tant que le brouillon existe (`worker.draft_book_hash`, puis
+  `MainWindow._draft_book_hash`), pour qu'une autre instance ne puisse ni le
+  récupérer ni le supprimer. Après un plantage, il apparaît dans
+  `PendingResumesDialog`, même si le livre source a disparu, et
+  `_recover_draft()` l'affiche dès que le livre est sélectionné. Limites : il
+  contient la fiche telle que générée, sans les modifications faites ensuite,
+  ni les avertissements de fin de génération (champs ou chapitres manquants).
+  `_find_resume_state_for()` ignore les brouillons : rien à reprendre.
+  **Récapitulatif de série** : même fichier, avec `series` rempli
+  (`SeriesJob.to_dict()` : texte des fiches et réponses déjà reçues, donc
+  reprise possible même si les fiches ont disparu). Écrit dès le lancement,
+  avant la première requête : un échec garde au moins la préparation (nom,
+  livres, ordre). `requests_total` donne le
+  nombre de requêtes dans les deux cas.
+  **Prompt modifié entre-temps** : `batch_prompt` retient quel prompt a servi
+  aux requêtes gardées (`gemini_client.batch_prompt_signature()` : profil, puis
+  `default` ou l'empreinte du texte personnalisé). S'il a changé au moment de
+  reprendre, `MainWindow._ask_about_modified_prompt()` propose de continuer, de
+  tout recommencer (`_restart_from_scratch()`) ou d'annuler. Aucune question si
+  seul le prompt final a changé (pas encore utilisé), si le profil actif n'est
+  plus le même, si une nouvelle version de Distillat a changé le prompt
+  d'origine, ou si l'état est plus ancien que ce champ.
 
 - **`app/quota_tracker.py`** (`QuotaTracker`) : suivi *local* et *estimatif*
   des quotas Gemini (RPM/TPM sur fenêtre glissante de 60s, RPD persisté par
@@ -1646,7 +1746,7 @@ sauvegarde JSON et/ou export PDF.
   `from_json()`/`load()` ne réécrivent jamais le fichier source (même si la
   couverture est recompressée au passage, en mémoire uniquement) : une
   simple lecture ne doit jamais modifier le fichier lu. La couverture base64
-  d'une fiche chargée est plafonnée à `_MAX_COVER_B64_LENGTH` (20 millions de
+  d'une fiche chargée est plafonnée à `MAX_COVER_B64_LENGTH` (20 millions de
   caractères, soit ~15 Mo décodés - très au-dessus de toute couverture
   légitime) avant décodage : au-delà, elle est ignorée et la fiche se charge
   sans couverture plutôt que de décoder en mémoire le blob démesuré d'un
@@ -1715,6 +1815,132 @@ qui mentionne explicitement Claude (Anthropic), pas Gemini : leur contenu a
 de Distillat - `ai_model` reflète honnêtement cette origine plutôt que de
 laisser croire à une génération réelle.
 
+- **Récapitulatif de série** : résumé d'une série écrit **à partir des fiches
+  seulement**, jamais des livres. Cinq modules :
+  - **`app/series_recap.py`** : données, sans interface ni Gemini.
+    `SeriesRecap` est enregistré en `.dstl` avec `"report_type":
+    "series_recap"` ; `load_report()` rend une `BookReport` ou un `SeriesRecap`
+    selon cette étiquette. Pas de clé `short_summary`, ce qui fait refuser le
+    fichier par les versions de Distillat qui ne connaissent pas les séries. Les
+    couvertures sont sous `"cover"`, jamais `cover_image_base64` : la DLL de
+    miniatures prendrait la première venue pour celle du fichier. Cette clé, à la
+    racine, ne contient que l'image de l'Explorateur (`thumbnail_image()` :
+    éventail et bandeau « SÉRIE », dans la langue de l'interface), écrite par
+    `save()` et jamais relue par Distillat. Les livres sont
+    retenus par nom de fichier, sans dossier, pour ne pas écrire le nom de
+    l'utilisateur Windows dans un fichier qui peut être partagé. `SeriesJob` est
+    le travail en cours (livres, paquets, réponses reçues).
+  - `plan_batches()` : 10 livres au plus par requête, moins si les fiches sont
+    trop grosses, jamais une fiche coupée. Un seul paquet : une requête. Sinon
+    une par paquet, l'une après l'autre, plus une finale (`request_count()`).
+  - **`app/series_generation.py`** : `generate_series_recap()` envoie à chaque
+    paquet les personnages et les intrigues des réponses précédentes
+    (`{previous_notes}`). « L'histoire » n'est pas réécrite par la dernière
+    requête : l'application met bout à bout celles des paquets.
+    `SeriesWorker` a les mêmes signaux que `SummarizeWorker`, et reprend seul
+    les requêtes déjà réussies du même récapitulatif (mêmes textes, même ordre,
+    même nom, même langue). `ReportCounter` compte les tokens avant le
+    lancement (gratuit chez Gemini, hors quota de requêtes).
+  - **`app/series_prompts.py`** : les trois prompts par défaut, dans chaque
+    langue. Validés par l'utilisateur : ne pas les modifier sans son accord.
+  - **`app/series_window.py`** (`SeriesWindow`) : préparation (nom, ordre des
+    livres à la souris, ajout, retrait, nombre de requêtes). Les fiches sont
+    relues si elles ont changé depuis leur décompte, y compris au lancement.
+    Non modale. Se ferme quand le récapitulatif démarre, reste ouverte si le
+    lancement est refusé. Après `setMovement(Static)`, `_CoverList` doit
+    réautoriser le dépôt sur son `viewport()`, sinon aucun livre ne peut être
+    déplacé (bug corrigé le 2027-01-02).
+  - **`app/cover_wheel.py`** (`CoverWheel`) : roue des couvertures de l'onglet
+    Couverture. Une place vide sépare le dernier livre du premier et ne s'arrête
+    jamais au centre. Contient aussi les dessins partagés : numéro rouge et
+    mention en diagonale.
+
+- **`app/library.py`** (`Library`) : bibliothèque de fiches, un fichier à part
+  entière (SQLite, `.dstb`) **qui ne dépend pas des fiches** : un livre y reste
+  même si son `.dstl` a disparu. Garde titre, auteur, couverture réduite et
+  emplacement, jamais le texte de la fiche. Aucune interface.
+  - **Ne supprime, ne déplace et ne renomme jamais un fichier de fiche**
+    (exigence ferme de l'utilisateur). Enlever un livre met `removed` à 1 : la
+    ligne est gardée pour reconnaître plus tard une fiche « enlevée
+    auparavant », et la remettre dans les groupes où elle était.
+  - `_open()` : une transaction par opération, fichier aussitôt refermé
+    (plusieurs fenêtres, fichier copiable à tout moment). Toute erreur devient
+    `LibraryError` ; un fichier illisible n'est jamais écrasé.
+  - `read_report()` lit une fiche (empreinte SHA-256 du fichier, et le reste
+    seulement si ce contenu est inconnu). `sort_reports()` répartit les fiches
+    lues : nouvelles, enlevées auparavant, déjà présentes (même fichier ou
+    contenu identique), déplacées (contenu identique dont l'ancien fichier
+    n'existe plus : seul l'emplacement est mis à jour). `add()` ajoute, et
+    retient les dossiers pour « Chercher de nouvelles fiches ».
+  - Sous-groupes : `groups.parent_id`, un seul niveau. Un nom n'est unique que
+    parmi les groupes principaux, ou les sous-groupes d'un même groupe.
+  - Groupe automatique (`_automatic_group()`) : le premier sous-dossier sous
+    `get_reports_dir()` ou un dossier ajouté ; si la fiche est plus bas, le
+    dossier qui la contient devient un sous-groupe (les niveaux intermédiaires
+    sont ignorés). Sans sous-dossier : l'auteur, sinon aucun groupe.
+    `groups.auto_key` garde
+    ce nom d'origine après un renommage ; un groupe supprimé (`deleted`) n'est
+    jamais recréé. Un groupe vide reste dans la liste.
+  - Un livre peut être dans plusieurs groupes et sous-groupes (table
+    `memberships`) : le déposer sur un groupe l'y **ajoute**, sans le retirer
+    des autres. Être dans un sous-groupe, c'est être dans son groupe principal,
+    qu'il y ait ou non une ligne pour celui-ci ; `_leave()` en crée une quand
+    un livre sort de son dernier sous-groupe. Compteurs sans doublon.
+  - `delete_group()` supprime aussi les sous-groupes (avertissement dans
+    `LibraryWindow._delete_group()`). Les livres restent dans leurs autres
+    groupes ; ceux d'un sous-groupe supprimé seul, dans son groupe principal.
+  - Format du fichier : `PRAGMA user_version`, conversions dans `_open()`. La
+    version 1 (un seul groupe par livre) est convertie à la première ouverture,
+    comme la version 2 (sans séries).
+  - Récapitulatifs de série : des livres comme les autres, signalés par la table
+    `series` (à part, pour que `cover` reste la dernière colonne de `books`) et
+    comptés séparément (`Group.series_count`). Leur image est un éventail de
+    trois couvertures (`series_recap.fan_image()`, PNG transparent). `add()` les
+    place dans le groupe d'où ils ont été lancés (`group_id`).
+  - Annuler/refaire : `_undoable()` compare les lignes avant et après l'action
+    et ne retient que les colonnes changées, pour ne pas défaire au passage une
+    mise à jour faite entre-temps par une sauvegarde. En mémoire seulement,
+    volontairement : perdu à la fermeture de Distillat.
+  - La colonne `cover` doit rester la dernière de sa table, et aucune requête ne
+    doit parcourir `books` une fois par groupe : SQLite relirait toutes les
+    images (0,6 s par rafraîchissement pour 330 livres, mesuré le 2027-01-02).
+
+- **`app/library_window.py`** (`LibraryWindow`) : fenêtre de la bibliothèque.
+  - Sans parent, sinon Windows la garderait toujours devant la fenêtre
+    principale ; `MainWindow.closeEvent()` la ferme donc explicitement. L'objet
+    `Library` appartient à `MainWindow`, pour qu'annuler/refaire survive à la
+    fermeture de cette fenêtre.
+  - `_ShelfView` : `QListWidget` en mode icônes. Les planches sont peintes sous
+    les livres, une par rangée, y compris dans un groupe vide. `_BookDelegate`
+    pose le bas de chaque couverture sur la planche.
+  - `_GroupTree` : groupes et sous-groupes. Les traits vers les sous-groupes
+    sont dessinés dans `drawBranches()`, le style de Windows n'en ayant plus.
+    Groupes repliés retenus tant que la fenêtre est ouverte.
+  - Glisser-déposer : des livres vers `_GroupTree` (type MIME interne), des
+    fiches ou des dossiers depuis l'Explorateur vers la fenêtre, toujours
+    acceptés en **copie** (en déplacement, l'Explorateur pourrait effacer le
+    fichier d'origine). Le traitement est différé après le dépôt, comme dans
+    `DropZone`.
+  - Touche Suppr ou Retour arrière sur les étagères : enlève du seul groupe ou sous-groupe
+    affiché, ou de la bibliothèque dans « Tous les livres ». Enlever de la
+    bibliothèque demande toujours confirmation. Chaque ajout ou suppression est
+    confirmé dans `status_label`, à écrire **après** `_change()`. Annuler et
+    refaire aussi : `_describe_change()` compare la bibliothèque avant et après.
+  - Séries : premières de leur groupe, avec un bandeau rouge dessiné par
+    `_BookDelegate` (donc traduit). Les boutons « Récapitulatif de série... » et
+    « Mettre à jour le récapitulatif » appellent `prepare_series`, fourni par
+    `MainWindow`. Pour une mise à jour, chaque livre est retrouvé par son nom de
+    fichier, puis par son titre et son auteur.
+  - `ScanWorker` lit les fiches hors du thread d'interface ; les écritures se
+    font dans le thread d'interface.
+  - Importe `main_window` comme module (et réciproquement) : importer des noms
+    créerait une importation circulaire.
+  - Côté `MainWindow` : `_on_open_library_report()` (fichier absent, génération
+    en cours : autre fenêtre libre ou nouvelle, limite de 4),
+    `_record_in_library()` après chaque sauvegarde (un échec n'annule jamais la
+    sauvegarde, une fiche enlevée exprès n'est pas remise), et message
+    `"library_changed"` envoyé aux autres instances.
+
 - **`app/pdf_export.py`** : export de la fiche en PDF via ReportLab (pas de
   dépendance système, contrairement à WeasyPrint). Style éditorial
   navy/gold : bandeaux de titre de section (`_TagHeading`), lettrine
@@ -1728,8 +1954,12 @@ laisser croire à une génération réelle.
   d'un personnage plus haute qu'une page, qui faisait sinon échouer tout
   l'export (`LayoutError`) ; ne pas utiliser `splitInRow` de ReportLab à la
   place, qui boucle sans fin sur certaines longueurs (2026-12-15).
+  `export_series_recap_to_pdf()` : première page avec toutes les couvertures
+  numérotées (`_CoverGrid`, autant de colonnes qu'il en faut) et la liste des
+  livres, puis les cinq parties. Partie commune avec les fiches : `_build_pdf()`.
   `_footer_factory(book_title, ai_model)` dessine le pied de page
-  (`onLaterPages`, absent de la première page) : nom du livre à gauche,
+  (`onLaterPages`, absent de la première page) : nom du livre à gauche
+  (raccourci par `_shorten_to_width()` s'il atteignait le numéro de page),
   numéro de page à droite, et depuis l'ajout de ce paramètre une troisième
   ligne centrée sous le séparateur, en italique très petit (6.5pt, couleur
   atténuée `INK_MUTED`) - `tr("pdf_export.ai_generated_footer",
@@ -1771,7 +2001,7 @@ laisser croire à une génération réelle.
   n'est jamais retouché après coup : l'écriture XMP fait partie de la même
   passe d'export que la génération initiale.
 
-- **`app/main_window.py`** (le plus gros fichier, ~1700 lignes) : toute l'UI.
+- **`app/main_window.py`** (le plus gros fichier) : toute l'UI.
   - `MainWindow` : fenêtre principale, zone de glisser-déposer (`DropZone`,
     accepte EPUB/PDF à résumer ou `.dstl`/`.distillat.json` à recharger), sélecteur de
     langue (`QComboBox` dans l'en-tête, voir `app/i18n.py`) et rappel discret
@@ -1822,7 +2052,11 @@ laisser croire à une génération réelle.
     sa taille confortable habituelle, le contenu peut se chevaucher ou être
     partiellement coupé (comportement standard d'une fenêtre Qt redimen-
     sionnée sous sa taille naturelle), et retrouve son affichage normal dès
-    qu'elle est réagrandie.
+    qu'elle est réagrandie. Exception : la couverture se réduit au lieu de
+    recouvrir le titre (voir `CoverLabel`).
+  - Taille d'ouverture (`_size_to_available_screen()`) : 820 x 1000, limitée à
+    la place disponible à l'écran. Hauteur passée de 950 à 1000 le 2027-01-02,
+    pour que la couverture garde sa taille normale avec `steps_bar` affichée.
   - `_resolve_active_profile()` (appelée dans `__init__`, juste après la
     construction de `self.quota_tracker`) : attribue à cette instance le
     premier profil de `config.list_profiles()` (dans l'ordre
@@ -1864,8 +2098,9 @@ laisser croire à une génération réelle.
     (sous-classe de `QLabel` qui déclenche un callback au clic gauche quand
     `set_click_enabled(True)` a été appelé) : un clic ouvre l'Explorateur
     Windows sur le fichier sélectionné via
-    `subprocess.Popen(f'explorer /select,"{normalized_path}"')`
-    (`_on_open_selected_file_in_explorer()`). Le clic n'est activé que
+    `subprocess.Popen(f'explorer /select,"{chemin}"')`
+    (`show_in_explorer()`, appelée par
+    `_on_open_selected_file_in_explorer()`). Le clic n'est activé que
     lorsqu'un fichier est effectivement sélectionné (`set_click_enabled(True)`
     dans `_on_file_selected()`, `set_click_enabled(False)` dans
     `_on_remove_file_clicked()`). Point d'attention : passer la commande à
@@ -1876,6 +2111,28 @@ laisser croire à une génération réelle.
     chemin]`), `list2cmdline` insère un espace entre `/select,` et le chemin
     qui fait échouer la sélection (l'Explorateur s'ouvre alors sur "Ce PC"
     plutôt que sur le dossier du fichier).
+  - `set_app_icon()` / `show_information()` (2027-01-02) : icône de
+    l'application dans les messages d'information et les questions, à utiliser
+    à la place de `QMessageBox.information()` et de
+    `setIcon(QMessageBox.Question)`. Les avertissements et les erreurs gardent
+    volontairement les icônes de Windows, pour rester reconnaissables.
+  - `_DisabledReasonFilter` : au survol d'un bouton grisé de la fenêtre
+    principale, explique pourquoi il l'est (`MainWindow._disabled_reason()`,
+    textes `main_window.disabled_reasons`). Calculé au survol, jamais posé avec
+    `setToolTip()` : tout nouveau bouton pouvant être grisé est à ajouter à
+    `_disabled_reasons`.
+  - `_show_file_saved_message()` : confirmation après l'enregistrement d'une
+    fiche ou l'export PDF. Le chemin affiché est un lien qui appelle
+    `show_in_explorer()` sans fermer la fenêtre. Point d'attention :
+    `QMessageBox` active `openExternalLinks` sur son label interne
+    (`qt_msgbox_label`) ; il faut le désactiver pour recevoir
+    `linkActivated`. Le chemin est échappé (`html.escape()`), le texte étant
+    en HTML. Icône, texte et bouton sont centrés l'un sous l'autre, en
+    replaçant les widgets internes de `QMessageBox` dans sa grille, à faire
+    en dernier : Qt refait cette grille si l'icône ou le texte informatif
+    change ensuite. Réenregistrer la fiche ouverte affiche toujours un simple
+    message, sans chemin. `note` : phrase ajoutée sous le chemin (ajout à la
+    bibliothèque).
   - `AutoHeightTextEdit` (sous-classe de `QTextEdit` utilisée pour la
     description de chaque personnage dans `_populate_characters_tab()`) :
     ajuste sa hauteur (`setFixedHeight`) à la taille réelle de son contenu via
@@ -2028,8 +2285,11 @@ laisser croire à une génération réelle.
       libre - `_on_instance_message()` répond alors immédiatement
       `b"empty"`/`b"busy"` **sur ce même socket** (seul cas du canal avec
       réponse synchrone, tous les autres messages étant fire-and-forget)
-      selon `_is_empty_state()` (`selected_book_path`, `last_result`,
-      `worker` et `_selection_locked_book_hash` tous à `None`), puis appelle
+      selon `_is_empty_state()` (`selected_book_path`, `selected_series`,
+      `last_result` et `_selection_locked_book_hash` tous à `None`, et aucune
+      génération en cours : `worker` garde la dernière génération même
+      terminée, tester `worker is None` rendait la fenêtre occupée pour
+      toujours, corrigé le 2027-01-02), puis appelle
       `socket.disconnectFromServer()` explicitement plutôt que d'attendre la
       fermeture naturelle du socket par l'émetteur. Et
       `f"open_report:{path}"`, envoyé une fois qu'un process candidat a reçu
@@ -2042,7 +2302,8 @@ laisser croire à une génération réelle.
       donc rien à perdre côté de cette instance.
   - Dialogues : `ProfilesDialog` (gestion des profils de clé API - ajout,
     renommage, modification de la clé, suppression, sélection du profil
-    actif de cette instance via le bouton "Utiliser" ; remplace l'ancien
+    actif de cette instance via le bouton "Utiliser" ou un double-clic sur le
+    profil, tous deux reliés à `_on_use_clicked()` ; remplace l'ancien
     `ApiKeyDialog` à clé unique depuis le support multi-instances du
     2026-07-22, voir `app/instance_lock.py` et le paragraphe clé API de
     `app/config.py` plus haut ; `ProfileEditDialog`, sous-dialogue
@@ -2094,7 +2355,9 @@ laisser croire à une génération réelle.
     `remove_profile()` (relecture et réécriture sous le verrou
     inter-processus de settings.json, voir `app/config.py` ci-dessus),
     jamais via un enchaînement `list_profiles()` + `save_profiles()` dans le
-    dialogue. `QuotaLimitsDialog`, `PromptsDialog` (un
+    dialogue. `QuotaLimitsDialog`, `PromptsDialog` (deux
+    gros boutons, « Un livre » en bleu et « Une série » en rouge, jamais
+    affichés ensemble, voir `_PROMPT_FAMILIES` ; un
     onglet par clé de `default_prompt_templates()`, un bouton de
     réinitialisation par onglet, n'affecte que cet onglet et efface
     immédiatement la personnalisation correspondante sur disque via
@@ -2118,7 +2381,9 @@ laisser croire à une génération réelle.
     parcourir chaque fragment du document après `setMarkdown()` et multiplier
     explicitement sa taille de police existante par un facteur, pour
     l'agrandir tout en conservant la hiérarchie visuelle voulue par Markdown
-    - titres toujours proportionnellement plus grands que le corps), `QuotaHelpDialog` (texte statique fixe,
+    - titres toujours proportionnellement plus grands que le corps ;
+    `_space_changelog_versions()` agrandit ensuite l'espace au-dessus de
+    chaque titre de version), `QuotaHelpDialog` (texte statique fixe,
     sans jargon technique, expliquant le fonctionnement des quotas/requêtes
     Gemini au public non technique : ouverte via le bouton `?` placé à gauche
     de `status_label`, ajouté le 2026-07-21), `MosaicViewAdDialog` (ajouté le
@@ -2195,7 +2460,9 @@ laisser croire à une génération réelle.
     (`generation_resume.load_all_resume_states()`) ; une entrée dont le
     fichier livre n'existe plus (déplacé/supprimé) est affichée en rouge avec
     un suffixe traduit et son bouton "Reprendre la sélection" reste désactivé
-    (seul "Supprimer" reste possible pour elle). Un `QTimer` d'une seconde
+    (seul "Supprimer" reste possible pour elle), sauf pour un brouillon, qui
+    contient déjà la fiche terminée (ligne en vert, bouton "Récupérer la
+    fiche", et introduction propre aux brouillons si la liste n'a rien d'autre). Un `QTimer` d'une seconde
     (`_refresh_locked_states()`, ajouté le 2026-07-22) surveille en direct
     les verrous de livre (`instance_lock.is_book_locked_elsewhere()`, lecture
     seule) : une reprise démarrée entre-temps dans une autre instance est
@@ -2229,10 +2496,10 @@ laisser croire à une génération réelle.
     croix de la fenêtre relançait quand même la génération en mode reprise
     (comme si "Reprendre" avait été cliqué) au lieu de n'engager aucune
     génération : plutôt que corriger ce cas particulier, la boîte elle-même a
-    été supprimée le 2026-07-21 ("Résumer" reprend désormais toujours
-    directement quand un état de reprise existe, sans plus proposer de
-    repartir de zéro depuis ce point ; le seul moyen de repartir de zéro est
-    désormais de supprimer l'état de reprise via le bouton "Supprimer" de
+    été supprimée le 2026-07-21 ("Résumer" reprend désormais
+    directement quand un état de reprise existe, sauf si le prompt a été
+    modifié depuis, voir `app/generation_resume.py` ; sinon, pour repartir de
+    zéro, supprimer l'état de reprise via le bouton "Supprimer" de
     `PendingResumesDialog` avant de relancer "Résumer").
     Jusqu'au 2026-07-31, `PendingResumesDialog` n'était accessible qu'une
     fois, au démarrage (`_offer_pending_resumes()` appelée depuis
@@ -2255,6 +2522,14 @@ laisser croire à une génération réelle.
     (voir le paragraphe dédié au canal `QLocalServer`/`QLocalSocket` plus
     haut) ; le `QTimer` de secours à 15 s ne couvre plus que le cas d'une
     instance injoignable au moment de cette diffusion.
+  - **Raccourcis clavier (2027-01-02)** : Ctrl+S clique sur
+    `save_report_button` (donc sans effet s'il est grisé), Ctrl+O appelle
+    `DropZone.browse()` (livre ou fiche, refusé pendant une génération), Ctrl+F
+    ouvre `FindBar`, qui cherche dans les champs de l'onglet affiché
+    (`_searchable_fields()`, aucun pour Couverture). Le surlignage utilise
+    `setExtraSelections()`, qui ne modifie ni le texte ni `_report_dirty`.
+    `FindBar` garde des références aux champs des personnages : toujours
+    appeler `close_search()` avant de les recréer.
   - **Édition et round-trip du texte** (point sensible, voir bug corrigé le
     2026-07-19) : le texte stocké utilise une ligne = un paragraphe ou un
     titre `#`/`##`/`###`. Pour l'affichage, `_set_display_text()` insère un
@@ -2284,6 +2559,10 @@ laisser croire à une génération réelle.
     risquée pour le bénéfice) : ajouter/supprimer un paragraphe entier décale
     ce mappage positionnel et peut faire hériter un paragraphe du préfixe
     d'un titre voisin, ou l'inverse.
+  - `CoverLabel` (`cover_label`, 2027-01-02) : 220 x 320 au plus, se réduit sans
+    déformer l'image quand la hauteur manque. La fenêtre a un minimum explicite
+    (400 x 300), donc Qt la laisse plus petite que son contenu : avec une taille
+    fixe, la couverture débordait sur le titre dès l'apparition de `steps_bar`.
   - `cover_label` (onglet Couverture) a un menu contextuel (clic droit,
     `_on_cover_context_menu()`) proposant "Définir la couverture..."
     (`_on_set_cover_manually()`), qu'une couverture ait déjà été trouvée
@@ -2295,11 +2574,67 @@ laisser croire à une génération réelle.
     2026-07-22 pour les livres dont l'extraction automatique échoue
     (couverture non taguée proprement dans le fichier source, voir
     `epub_parser.py` ci-dessus) sans devoir régénérer toute la fiche.
+  - `_display_book_in_progress()` (connectée à `SummarizeWorker.book_loaded`,
+    ajoutée le 2027-01-02) : affiche pendant la génération la couverture, le
+    titre et l'auteur du livre sur l'onglet Couverture, avec la mention
+    `main_window.cover_in_progress` en rouge et en diagonale, dessinée par
+    `cover_wheel.draw_diagonal_stamp()` sur l'image affichée seulement (jamais sur
+    `cover_image`, donc jamais dans la fiche ni le PDF). Sans couverture, la
+    mention barre le cadre vide. `last_result` reste `None` : titre et auteur
+    sont en lecture seule, une modification serait perdue à l'affichage de la
+    fiche terminée. `_display_book_report()` remplace cet affichage en cas de
+    succès et rend les champs à nouveau modifiables. En cas d'échec sans reprise
+    possible (erreur 503 par exemple), `_refresh_unfinished_book()` (appelée par
+    `_on_failed()`) garde le livre affiché, en lecture seule, avec la mention
+    `main_window.cover_failed` (« ÉCHEC ») à la place de « EN COURS »,
+    grâce à `_generation_book`, que `_clear_result_tabs()` remet à `None`. Le bouton
+    "Retirer" est désactivé pendant la génération : il viderait cet affichage
+    sans arrêter la génération.
+  - `GenerationStepsBar` (`steps_bar`, sous `status_label`, ajoutée le
+    2027-01-02) : un segment par requête de génération, alimentée par
+    `SummarizeWorker.progress` (requêtes terminées, total, message). Livre
+    découpé : N lots de chapitres, puis le segment séparé de la requête finale
+    (toujours unique). Un total de 0 signifie « pas encore connu » (lecture du
+    fichier, comptage des tokens) et laisse la barre inchangée : ne pas émettre
+    1 à la place, ce qui effacerait les lots déjà faits affichés dès le clic
+    lors d'une reprise. Masquée hors génération, sauf après un échec : elle
+    reste alors affichée, segment en cours en rouge, jusqu'à la prochaine action
+    (livre, fiche, nouvelle génération). Échec `"book_locked"` : masquée, aucune
+    requête n'ayant été tentée.
+  - `_clear_result_tabs()` vide les onglets et revient toujours sur l'onglet
+    Couverture (choix ou retrait d'un livre, lancement ou échec d'une
+    génération, fermeture d'une fiche...), pour ne jamais rester sur un onglet
+    vide. Ouvrir une fiche, de n'importe quelle façon, affiche aussi l'onglet
+    Couverture (`_load_report_from_path()`). Les autres
+    onglets sont grisés (`_set_report_tabs_enabled()`) au démarrage et à chaque
+    vidage, puis tous réactivés par `_display_book_report()`, même si une
+    section de la fiche est vide : elle doit rester modifiable.
+  - `_display_pending_resume()` (ajoutée le 2027-01-02) : même affichage, avec
+    `main_window.cover_to_resume` en orange, pour un livre sélectionné en
+    attente de reprise et non traité par une autre instance. Appelée à la
+    sélection du livre, après un échec, à la fermeture d'une fiche, au
+    changement de langue (qui vide le cadre de couverture) et après une
+    suppression dans `PendingResumesDialog`. Au clic sur "Résumer",
+    `_display_book_in_progress()` reçoit directement le `ResumeState`, sans
+    attendre la relecture du livre.
+  - Récapitulatifs de série : `_set_series_mode()` passe des onglets d'une fiche
+    à ceux d'une série (un de plus, et la roue à la place de la couverture).
+    `last_result` est alors un `SeriesRecap`. `selected_series` (un
+    `ResumeState`) est à une série ce que `selected_book_path` est à un livre.
+    `_on_launch_series()` démarre dans cette fenêtre, ou dans une autre si elle
+    génère déjà (fenêtre vide, sinon nouvelle ; messages si les 4 fenêtres ou
+    tous les profils sont pris). Sauvegarde : un récapitulatif qui en remplace un
+    autre a son propre avertissement (`_confirm_replace_recap()`), à la place de
+    celui de Windows. Si le nom par défaut est déjà pris, « (2) », « (3) »... est
+    proposé pour garder les deux, sauf pour une mise à jour (`previous_path`).
   - `_report_dirty` + `_confirm_discard_unsaved_report()` : protège contre la
     perte d'une fiche modifiée non sauvegardée (nouveau fichier, fermeture de
     fiche, fermeture de l'application). `_confirm_abort_running_generation()`
     protège séparément contre la fermeture de l'application pendant qu'un
     `SummarizeWorker` tourne encore (sinon : QThread détruit actif).
+    Une fiche jamais sauvegardée (`_last_report_source_path` à `None`) a ses
+    propres textes (`never_saved_*`) : c'est toute la fiche qui serait perdue,
+    et non de simples modifications.
     `_on_summarize_clicked()` doit remettre `last_result`/`_report_dirty` à
     `None`/`False` AVANT `_clear_result_tabs()` (dont le `clear()` des
     QTextEdit émet `textChanged`), sous peine de marquer à tort la fiche
@@ -2355,6 +2690,8 @@ démarré avec un autre. Le résumé de ce que vérifient les tests, en commenta
   **`test_quota.py`** (horloge simulée), **`test_epub.py`** (EPUB fabriqués
   par le test), **`test_first_start.py`** (langue initiale, fichiers
   d'anciennes versions), **`test_drag_and_drop.py`** (`DropZone`),
+  **`test_library.py`** (bibliothèque et sa fenêtre),
+  **`test_series.py`** (récapitulatif de série),
   **`test_project_rules.py`** (règles de `CLAUDE.md` : version, tirets,
   changelog, boutons Qt).
 - `@unittest.expectedFailure` (affiché `XFAIL`) signale un défaut connu de

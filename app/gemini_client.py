@@ -1,5 +1,7 @@
 """Client Gemini : comptage de tokens, résumé/personnages/analyse, sans retry."""
+import hashlib
 import json
+import math
 import os
 import time
 from collections.abc import Callable
@@ -16,9 +18,10 @@ from app import i18n
 from app.__version__ import VERSION
 from app.book_report import BookReport, Character
 from app.epub_parser import Chapter, BookContent
-from app.i18n import tr
+from app.i18n import tr, tr_in
 from app.prompts_store import load_custom_prompts
 from app.quota_tracker import QuotaSnapshot, QuotaTracker
+from app.series_prompts import SERIES_PROMPTS_EN, SERIES_PROMPTS_FR
 
 # gemini-2.5-flash a été retiré pour les nouvelles clés API en juillet 2026,
 # avant sa date de dépréciation officielle annoncée. gemini-3.5-flash a été le
@@ -109,6 +112,8 @@ def get_model_info(model_name: str) -> ModelInfo:
 ProgressCallback = Callable[[int, int, str], None]
 QuotaCallback = Callable[[QuotaSnapshot], None]
 # (résumés de chapitres obtenus jusqu'ici, lots faits, lots au total, tokens du texte intégral)
+# Compte de tokens, puis lots avec les leurs (aucun : une seule requête).
+ReadyCallback = Callable[[int, list[tuple[list[Chapter], int]]], None]
 BatchDoneCallback = Callable[[list[tuple[str, str | None]], int, int, int], None]
 
 
@@ -325,17 +330,54 @@ def count_tokens(text: str, context_label: str = "", model: str = MODEL_NAME) ->
     return result.total_tokens
 
 
+def _cut_text(text: str, part_count: int) -> list[str]:
+    """Coupe un texte en morceaux de longueur voisine, de préférence entre deux
+    paragraphes, à défaut entre deux mots, sans rien perdre du contenu."""
+    parts = []
+    start = 0
+    for remaining in range(part_count, 1, -1):
+        target = start + math.ceil((len(text) - start) / remaining)
+        # Coupure cherchée dans la seconde moitié du morceau uniquement, pour
+        # ne jamais produire un morceau minuscule.
+        earliest = start + (target - start) // 2
+        cut = max(text.rfind("\n", earliest, target), text.rfind("\r", earliest, target))
+        if cut == -1:
+            cut = text.rfind(" ", earliest, target)
+        end = cut + 1 if cut != -1 else target
+        parts.append(text[start:end])
+        start = end
+    parts.append(text[start:])
+    return [part for part in parts if part.strip()]
+
+
+def _split_oversized_chapter(chapter: Chapter, tokens: int, max_tokens: int, model: str) -> list[tuple[str, int]]:
+    """Découpe le texte d'un chapitre trop long pour une seule requête en
+    morceaux qui y tiennent, chacun avec son compte de tokens."""
+    # 10 % de marge : le nombre de tokens varie d'un passage à l'autre.
+    texts = _cut_text(chapter.text, math.ceil(tokens / (max_tokens * 0.9)))
+    parts: list[tuple[str, int]] = []
+    for text in texts:
+        part_tokens = count_tokens(text, "decoupage_chapitre_trop_long", model=model)
+        if part_tokens > max_tokens and len(text) < len(chapter.text):
+            parts.extend(_split_oversized_chapter(Chapter(chapter.title, text), part_tokens, max_tokens, model))
+        else:
+            parts.append((text, part_tokens))
+    return parts
+
+
 def _split_chapters_into_batches(
-    chapters: list[Chapter], model: str = MODEL_NAME
+    chapters: list[Chapter], model: str = MODEL_NAME, language: str | None = None
 ) -> list[tuple[list[Chapter], int]]:
     """Regroupe les chapitres en lots dont le texte cumulé tient sous
     max_tokens_per_request (voir ModelInfo), la limite de débit par minute du
     palier gratuit du modèle utilisé (et non max_input_tokens, la fenêtre de
     contexte du modèle, bien plus large - un lot dimensionné sur cette
     dernière saturerait le quota TPM à lui seul). Un chapitre dont le texte
-    dépasse à lui seul max_tokens_per_request forme son propre lot (l'appel
-    Gemini correspondant échouera probablement, mais ce n'est pas à cette
-    fonction de tronquer le contenu du livre).
+    dépasse à lui seul max_tokens_per_request (ex : EPUB dont tout le texte
+    tient dans une seule page) est découpé en parties, traitées ensuite comme
+    autant de chapitres : envoyé en une fois, il échouerait à chaque essai. Sa
+    première partie ouvre toujours un nouveau lot, pour ne pas décaler les lots
+    déjà faits d'une reprise enregistrée avant ce découpage (2027-01-02).
 
     Chaque lot est retourné avec le compte de tokens de son texte source déjà
     calculé ici (estimation du prompt final, qui ajoute aussi les consignes du
@@ -351,12 +393,36 @@ def _split_chapters_into_batches(
         chapter_tokens = count_tokens(
             chapter.text, f"decoupage_chapitre_{chapter_index}/{len(chapters)}", model=model
         )
-        if current_batch and current_tokens + chapter_tokens > max_tokens_per_request:
-            batches.append((current_batch, current_tokens))
-            current_batch = []
-            current_tokens = 0
-        current_batch.append(chapter)
-        current_tokens += chapter_tokens
+        pieces = [(chapter, chapter_tokens)]
+        if chapter_tokens > max_tokens_per_request:
+            parts = _split_oversized_chapter(chapter, chapter_tokens, max_tokens_per_request, model)
+            pieces = [
+                (
+                    Chapter(
+                        tr_in(
+                            language,
+                            "book_parsers.chapter_part_title",
+                            title=chapter.title,
+                            part=number,
+                            total=len(parts),
+                        ),
+                        text,
+                    ),
+                    part_tokens,
+                )
+                for number, (text, part_tokens) in enumerate(parts, start=1)
+            ]
+            _log_api_call(f"chapitre_trop_long tokens={chapter_tokens} parties={len(parts)}")
+        for index, (piece, piece_tokens) in enumerate(pieces):
+            starts_oversized_chapter = len(pieces) > 1 and index == 0
+            if current_batch and (
+                starts_oversized_chapter or current_tokens + piece_tokens > max_tokens_per_request
+            ):
+                batches.append((current_batch, current_tokens))
+                current_batch = []
+                current_tokens = 0
+            current_batch.append(piece)
+            current_tokens += piece_tokens
 
     if current_batch:
         batches.append((current_batch, current_tokens))
@@ -1021,12 +1087,14 @@ DEFAULT_PROMPT_TEMPLATES_FR = {
     "full_report": DEFAULT_FULL_REPORT_PROMPT,
     "chapter_summary": DEFAULT_CHAPTER_SUMMARY_PROMPT,
     "consolidation": DEFAULT_CONSOLIDATION_PROMPT,
+    **SERIES_PROMPTS_FR,
 }
 
 DEFAULT_PROMPT_TEMPLATES_EN = {
     "full_report": DEFAULT_FULL_REPORT_PROMPT_EN,
     "chapter_summary": DEFAULT_CHAPTER_SUMMARY_PROMPT_EN,
     "consolidation": DEFAULT_CONSOLIDATION_PROMPT_EN,
+    **SERIES_PROMPTS_EN,
 }
 
 _DEFAULT_PROMPT_TEMPLATES_BY_LANGUAGE = {
@@ -1035,14 +1103,17 @@ _DEFAULT_PROMPT_TEMPLATES_BY_LANGUAGE = {
 }
 
 
-def default_prompt_templates() -> dict[str, str]:
-    """Prompts par défaut pour la langue actuellement choisie par l'utilisateur
-    (voir app.i18n) : la langue de sortie demandée à Gemini suit toujours la
-    langue de l'UI au moment de la génération, jamais l'inverse."""
-    return _DEFAULT_PROMPT_TEMPLATES_BY_LANGUAGE[i18n.current_language()]
+def default_prompt_templates(language: str | None = None) -> dict[str, str]:
+    """Prompts par défaut pour la langue donnée, sinon celle actuellement
+    choisie par l'utilisateur (voir app.i18n) : la langue de sortie demandée à
+    Gemini suit la langue de l'UI au début de la génération, et la garde en cas
+    de reprise."""
+    return _DEFAULT_PROMPT_TEMPLATES_BY_LANGUAGE[language or i18n.current_language()]
 
 
-def _get_prompt_template(key: str, use_custom_prompts: bool, profile_id: str | None) -> str:
+def _get_prompt_template(
+    key: str, use_custom_prompts: bool, profile_id: str | None, language: str | None = None
+) -> str:
     """Renvoie le template personnalisé par l'utilisateur pour ce prompt,
     cette langue et ce profil de clé API s'il existe, sinon le template par
     défaut de la langue actuellement choisie (voir default_prompt_templates).
@@ -1054,10 +1125,24 @@ def _get_prompt_template(key: str, use_custom_prompts: bool, profile_id: str | N
     exigeant déjà une clé API donc un profil résolu) : dans ce cas, aucune
     personnalisation n'est cherchée, comme si use_custom_prompts était faux."""
     if use_custom_prompts and profile_id is not None:
-        custom = load_custom_prompts(i18n.current_language(), profile_id)
+        custom = load_custom_prompts(language or i18n.current_language(), profile_id)
         if key in custom:
             return custom[key]
-    return default_prompt_templates()[key]
+    return default_prompt_templates(language)[key]
+
+
+def batch_prompt_signature(is_series: bool, profile_id: str | None, language: str | None = None) -> str:
+    """Identifie le prompt des lots (livre) ou des lectures (série) actuellement
+    en vigueur, pour savoir plus tard s'il a été modifié. Le prompt d'origine
+    est noté "default" : une nouvelle version de Distillat qui le change ne
+    passe pas pour une modification de l'utilisateur. Vide sans profil."""
+    if profile_id is None:
+        return ""
+    key = "series_batch" if is_series else "chapter_summary"
+    template = _get_prompt_template(key, True, profile_id, language)
+    if template == default_prompt_templates(language)[key]:
+        return f"{profile_id}:default"
+    return f"{profile_id}:{hashlib.sha256(template.encode('utf-8')).hexdigest()}"
 
 
 def _format_prompt_template(template: str, prompt_label: str, **kwargs: str) -> str:
@@ -1075,10 +1160,12 @@ def _format_prompt_template(template: str, prompt_label: str, **kwargs: str) -> 
         raise GeminiError(tr("gemini_errors.invalid_prompt_braces", prompt_label=prompt_label)) from exc
 
 
-def _full_report_prompt(content: BookContent, use_custom_prompts: bool, profile_id: str | None) -> str:
+def _full_report_prompt(
+    content: BookContent, use_custom_prompts: bool, profile_id: str | None, language: str | None = None
+) -> str:
     """Un seul prompt demandant les deux résumés + personnages + analyse en une
     requête, pour un livre dont le texte tient dans la fenêtre de contexte du modèle."""
-    template = _get_prompt_template("full_report", use_custom_prompts, profile_id)
+    template = _get_prompt_template("full_report", use_custom_prompts, profile_id, language)
     return _format_prompt_template(
         template,
         tr("prompts_dialog.tabs.full_report.title"),
@@ -1091,28 +1178,33 @@ def _full_report_prompt(content: BookContent, use_custom_prompts: bool, profile_
 _CHAPTER_TITLE_MARKER_BY_LANGUAGE = {"fr": "TITRE", "en": "TITLE"}
 
 
-def _chapters_batch_text(chapters: list[Chapter]) -> str:
+def _chapters_batch_text(chapters: list[Chapter], language: str | None = None) -> str:
     """Le marqueur ([[[TITRE: ...]]] ou [[[TITLE: ...]]]) doit correspondre à
     celui annoncé dans le prompt de la langue active (_chapter_summary_prompt),
     sous peine d'incohérence pour Gemini entre l'instruction et le texte reçu."""
-    marker = _CHAPTER_TITLE_MARKER_BY_LANGUAGE[i18n.current_language()]
+    marker = _CHAPTER_TITLE_MARKER_BY_LANGUAGE[language or i18n.current_language()]
     return "\n\n".join(f"[[[{marker}: {chapter.title}]]]\n{chapter.text}" for chapter in chapters)
 
 
 def _chapter_summary_prompt(
-    book_title: str, author: str, batch: list[Chapter], use_custom_prompts: bool, profile_id: str | None
+    book_title: str,
+    author: str,
+    batch: list[Chapter],
+    use_custom_prompts: bool,
+    profile_id: str | None,
+    language: str | None = None,
 ) -> str:
     """Prompt de résumé appliqué à un LOT de chapitres consécutifs (voir
     _split_chapters_into_batches) plutôt qu'à un seul, pour limiter le nombre
     de requêtes envoyées à l'API sur le palier gratuit (quota quotidien très
     serré : 20 requêtes/jour par défaut)."""
-    template = _get_prompt_template("chapter_summary", use_custom_prompts, profile_id)
+    template = _get_prompt_template("chapter_summary", use_custom_prompts, profile_id, language)
     return _format_prompt_template(
         template,
         tr("prompts_dialog.tabs.chapter_summary.title"),
         book_title=book_title,
         author=author,
-        chapters_text=_chapters_batch_text(batch),
+        chapters_text=_chapters_batch_text(batch, language),
     )
 
 
@@ -1122,12 +1214,13 @@ def _consolidation_prompt(
     chapter_summaries: list[tuple[str, str | None]],
     use_custom_prompts: bool,
     profile_id: str | None,
+    language: str | None = None,
 ) -> str:
     # Un chapitre au résumé vide (page sans contenu narratif, voir
     # _parse_chapter_summaries_batch_json) n'a rien à apporter à la
     # consolidation : l'inclure enverrait un titre suivi de rien à Gemini.
     joined = "\n\n".join(f"### {title}\n{summary}" for title, summary in chapter_summaries if summary)
-    template = _get_prompt_template("consolidation", use_custom_prompts, profile_id)
+    template = _get_prompt_template("consolidation", use_custom_prompts, profile_id, language)
     return _format_prompt_template(
         template,
         tr("prompts_dialog.tabs.consolidation.title"),
@@ -1651,6 +1744,9 @@ def generate_book_report(
     resume_token_count: int = 0,
     model: str = MODEL_NAME,
     on_batch_done: BatchDoneCallback | None = None,
+    language: str | None = None,
+    resume_batches: list[tuple[list[Chapter], int]] | None = None,
+    on_ready: ReadyCallback | None = None,
 ) -> BookReport:
     """Génère à la suite le résumé, les fiches personnages et l'analyse littéraire
     du livre. Le résumé est produit directement si le livre tient dans une seule
@@ -1667,6 +1763,11 @@ def generate_book_report(
     l'appelant puisse sauvegarder aussitôt ce travail : une fermeture ou un
     plantage de l'application ne passe par aucune exception, donc jamais par
     PartialGenerationError.
+
+    on_ready est appelé une fois le livre compté et découpé, juste avant la
+    première requête ; resume_batches redonne ces lots, sans rien recompter.
+
+    language est la langue de la fiche (None : celle de l'interface).
 
     Enveloppe de journalisation autour de _generate_book_report_impl : les
     marqueurs DEBUT/FIN/ECHEC du journal d'appels API délimitent chaque
@@ -1698,6 +1799,9 @@ def generate_book_report(
             resume_token_count=resume_token_count,
             model=model,
             on_batch_done=on_batch_done,
+            language=language,
+            resume_batches=resume_batches,
+            on_ready=on_ready,
         )
     except Exception:
         _log_api_call(
@@ -1726,6 +1830,9 @@ def _generate_book_report_impl(
     resume_token_count: int = 0,
     model: str = MODEL_NAME,
     on_batch_done: BatchDoneCallback | None = None,
+    language: str | None = None,
+    resume_batches: list[tuple[list[Chapter], int]] | None = None,
+    on_ready: ReadyCallback | None = None,
 ) -> BookReport:
     def report(done: int, total: int, message: str) -> None:
         if on_progress:
@@ -1746,10 +1853,13 @@ def _generate_book_report_impl(
             model=model,
         )
 
+    # Une seule requête, sauf découpage en lots ci-dessous.
+    total_steps = 1
     if resume_token_count:
         token_count = resume_token_count
     else:
-        report(0, 1, tr("gemini_progress.counting_tokens"))
+        # Total 0 : nombre de requêtes pas encore connu.
+        report(0, 0, tr("gemini_progress.counting_tokens"))
         token_count = count_tokens(content.full_text, "texte_integral", model=model)
     leftovers: list[str] = []
     missing_chapters: list[str] = []
@@ -1759,9 +1869,13 @@ def _generate_book_report_impl(
         # (TPM) du palier gratuit, donc les deux résumés, personnages et analyse
         # sont demandés en une seule requête pour limiter la consommation de quota.
         _log_api_call(f"generation MODE une_seule_requete tokens_texte={token_count}")
+        if on_ready:
+            on_ready(token_count, [])
         report(0, 1, tr("gemini_progress.single_request", token_count=token_count))
         raw_text, finish_reason = call(
-            _full_report_prompt(content, use_custom_prompts, profile_id), "full_report", estimated_input_tokens=token_count
+            _full_report_prompt(content, use_custom_prompts, profile_id, language),
+            "full_report",
+            estimated_input_tokens=token_count
         )
         summary_text, detailed_summary_text, characters, analysis_text, leftover, missing_fields = _parse_full_report_json(
             raw_text, finish_reason=finish_reason
@@ -1779,7 +1893,9 @@ def _generate_book_report_impl(
         # lot est résumé séparément, puis UNE SEULE requête finale reçoit tous
         # les résumés de chapitre et produit le résumé court, le résumé
         # détaillé, les personnages et l'analyse littéraire.
-        batches = _split_chapters_into_batches(content.chapters, model=model)
+        batches = resume_batches or _split_chapters_into_batches(content.chapters, model=model, language=language)
+        if on_ready:
+            on_ready(token_count, batches)
 
         if len(batches) == 1 and not resume_chapter_summaries:
             # count_tokens(full_text) mesuré en bloc peut dépasser
@@ -1796,7 +1912,9 @@ def _generate_book_report_impl(
             _log_api_call(f"generation MODE une_seule_requete_lot_unique tokens_texte={token_count}")
             report(0, 1, tr("gemini_progress.single_request", token_count=token_count))
             raw_text, finish_reason = call(
-                _full_report_prompt(content, use_custom_prompts, profile_id), "full_report", estimated_input_tokens=token_count
+                _full_report_prompt(content, use_custom_prompts, profile_id, language),
+                "full_report",
+                estimated_input_tokens=token_count
             )
             summary_text, detailed_summary_text, characters, analysis_text, leftover, missing_fields = _parse_full_report_json(
                 raw_text, finish_reason=finish_reason
@@ -1827,8 +1945,9 @@ def _generate_book_report_impl(
             f"requetes_generation_attendues={len(batches) + 1}"
         )
         total_steps = len(batches) + 1
+        start_index = min(resume_batches_done, len(batches))
         report(
-            0,
+            start_index,
             total_steps,
             tr(
                 "gemini_progress.book_too_large",
@@ -1839,12 +1958,13 @@ def _generate_book_report_impl(
         )
 
         chapter_summaries: list[tuple[str, str | None]] = list(resume_chapter_summaries or [])
-        start_index = min(resume_batches_done, len(batches))
         for i, (batch, batch_tokens) in enumerate(batches[start_index:], start=start_index + 1):
             report(i - 1, total_steps, tr("gemini_progress.summarizing_batch", current=i, total=len(batches)))
             try:
                 raw_text, finish_reason = call(
-                    _chapter_summary_prompt(content.book_title, content.author, batch, use_custom_prompts, profile_id),
+                    _chapter_summary_prompt(
+                        content.book_title, content.author, batch, use_custom_prompts, profile_id, language
+                    ),
                     f"chapter_summary_batch_{i}/{len(batches)}",
                     estimated_input_tokens=batch_tokens,
                 )
@@ -1871,7 +1991,7 @@ def _generate_book_report_impl(
 
         report(len(batches), total_steps, tr("gemini_progress.merging_summaries"))
         consolidation_prompt = _consolidation_prompt(
-            content.book_title, content.author, chapter_summaries, use_custom_prompts, profile_id
+            content.book_title, content.author, chapter_summaries, use_custom_prompts, profile_id, language
         )
         try:
             raw_text, finish_reason = call(
@@ -1898,7 +2018,7 @@ def _generate_book_report_impl(
         chapter_count = len(content.chapters)
         missing_chapters = [title for title, summary in chapter_summaries if summary is None]
 
-    report(1, 1, tr("gemini_progress.done"))
+    report(total_steps, total_steps, tr("gemini_progress.done"))
 
     return BookReport(
         book_title=content.book_title,

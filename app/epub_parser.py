@@ -2,13 +2,14 @@
 import posixpath
 import zipfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import ebooklib
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
 from app.cover_image import shrink_cover_image
-from app.i18n import tr
+from app.i18n import tr, tr_in
 
 # Taille décompressée totale maximale acceptée pour un EPUB (somme des tailles
 # déclarées dans le répertoire central du zip) : très au-dessus de tout livre
@@ -75,18 +76,36 @@ def _html_to_text(html_content: bytes | str) -> str:
     return "\n".join(lines)
 
 
-def _get_title(book: epub.EpubBook) -> str:
-    title = book.get_metadata("DC", "title")
-    if title:
-        return title[0][0]
-    return tr("book_parsers.unknown_title")
+def _get_title(book: epub.EpubBook) -> str | None:
+    """Premier titre non vide (une balise présente mais vide vaut None)."""
+    for value, _ in book.get_metadata("DC", "title"):
+        if value and value.strip():
+            return " ".join(value.split())
+    return None
 
 
-def _get_author(book: epub.EpubBook) -> str:
-    author = book.get_metadata("DC", "creator")
-    if author:
-        return author[0][0]
-    return tr("book_parsers.unknown_author")
+def _get_authors(book: epub.EpubBook) -> str | None:
+    """Tous les auteurs, séparés par des virgules. Les personnes dont l'EPUB
+    précise un autre rôle (traducteur, illustrateur...) sont écartées, sauf si
+    aucun auteur ne reste (ex : recueil ne citant que son directeur)."""
+    # EPUB 3 : le rôle est dans une balise <meta property="role"> à part, que
+    # ebooklib range sous "meta" (voir _find_cover_image_bytes), ou sous None
+    # selon la déclaration des espaces de noms.
+    roles = {
+        attributes.get("refines", "").lstrip("#"): (value or "").strip()
+        for value, attributes in book.get_metadata("OPF", "meta") + book.get_metadata("OPF", None)
+        if attributes.get("property") == "role"
+    }
+    creators: dict[str, bool] = {}  # nom -> auteur ou non
+    for value, attributes in book.get_metadata("DC", "creator"):
+        name = " ".join((value or "").split())
+        if not name:
+            continue
+        # EPUB 2 : attribut opf:role.
+        role = attributes.get(f"{{{epub.NAMESPACES['OPF']}}}role") or roles.get(attributes.get("id", ""))
+        creators[name] = creators.get(name, False) or not role or role.lower() == "aut"
+    authors = [name for name, is_author in creators.items() if is_author]
+    return ", ".join(authors or creators) or None
 
 
 def _first_image_in_document(book: epub.EpubBook, document: epub.EpubItem) -> bytes | None:
@@ -196,9 +215,11 @@ def _build_toc_map(book: epub.EpubBook) -> dict[str, str]:
     return toc_map
 
 
-def parse_epub(file_path: str) -> BookContent:
+def parse_epub(file_path: str, language: str | None = None) -> BookContent:
     """Parcourt l'EPUB dans l'ordre de lecture (spine) et découpe par chapitre
-    en utilisant la table des matières quand elle est disponible."""
+    en utilisant la table des matières quand elle est disponible. `language` :
+    langue de la fiche, pour les titres de repli (None : celle de
+    l'interface)."""
     _check_uncompressed_size(file_path)
     try:
         book = epub.read_epub(file_path, options={"ignore_ncx": False})
@@ -235,7 +256,7 @@ def parse_epub(file_path: str) -> BookContent:
         name = item.get_name()
         title = toc_map.get(name)
         if not title:
-            title = tr("epub_parser.fallback_chapter_title", index=fallback_index)
+            title = tr_in(language, "epub_parser.fallback_chapter_title", index=fallback_index)
             fallback_index += 1
 
         chapters.append(Chapter(title=title, text=text))
@@ -245,8 +266,8 @@ def parse_epub(file_path: str) -> BookContent:
         raise ValueError(tr("epub_parser.no_text_extracted"))
 
     return BookContent(
-        book_title=_get_title(book),
-        author=_get_author(book),
+        book_title=_get_title(book) or Path(file_path).stem,
+        author=_get_authors(book) or tr_in(language, "book_parsers.unknown_author"),
         full_text="\n\n".join(full_text_parts),
         chapters=chapters,
         cover_image=_get_cover_image(book),

@@ -29,7 +29,7 @@ _RESERVED_WINDOWS_NAMES = frozenset(
 # corrompu portant un blob démesuré. Au-delà, la couverture est ignorée et la
 # fiche se charge sans elle : même philosophie que shrink_cover_image(), une
 # couverture inutilisable ne doit jamais faire échouer le chargement.
-_MAX_COVER_B64_LENGTH = 20_000_000
+MAX_COVER_B64_LENGTH = 20_000_000
 
 
 def sanitize_filename(base: str, fallback: str | None = None) -> str:
@@ -106,7 +106,7 @@ class BookReport:
     def from_json(raw: str) -> "BookReport":
         data = json.loads(raw)
         cover_b64 = data.get("cover_image_base64")
-        if isinstance(cover_b64, str) and len(cover_b64) > _MAX_COVER_B64_LENGTH:
+        if isinstance(cover_b64, str) and len(cover_b64) > MAX_COVER_B64_LENGTH:
             cover_b64 = None
         cover_image = base64.b64decode(cover_b64) if cover_b64 else None
         if cover_image:

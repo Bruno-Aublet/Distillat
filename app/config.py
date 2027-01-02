@@ -60,6 +60,14 @@ def get_mosaicview_exe_icon_path() -> Path:
     return get_resource_dir() / "icons" / "MosaicView_exe.png"
 
 
+def get_undo_icon_path() -> Path:
+    return get_resource_dir() / "icons" / "BTN_Batch_Undo.png"
+
+
+def get_redo_icon_path() -> Path:
+    return get_resource_dir() / "icons" / "BTN_Batch_Redo.png"
+
+
 def get_success_sound_path() -> Path:
     """Chemin du son joué lorsqu'une fiche est générée avec succès."""
     return get_resource_dir() / "assets" / "success.wav"
@@ -85,6 +93,13 @@ def get_reports_dir() -> Path:
     reports_dir = Path.home() / "Documents" / APP_FOLDER_NAME / "Fiches"
     reports_dir.mkdir(parents=True, exist_ok=True)
     return reports_dir
+
+
+def get_library_path() -> Path:
+    """Fichier de la bibliothèque : Documents\\Distillat\\Bibliotheque, à côté
+    des fiches pour être sauvegardé avec elles. Ne crée rien : le fichier n'existe
+    qu'à partir du premier livre ou de la première ouverture (app/library.py)."""
+    return Path.home() / "Documents" / APP_FOLDER_NAME / "Bibliotheque" / "Bibliotheque.dstb"
 
 
 def copy_sample_reports() -> None:

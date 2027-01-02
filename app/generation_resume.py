@@ -4,14 +4,15 @@ reprise au lieu de reformuler depuis le début les lots déjà résumés avec
 succès. Un fichier par livre interrompu (nommé d'après le hash de son texte
 extrait) : plusieurs livres peuvent donc être en attente de reprise en même
 temps, chacun dans son propre fichier."""
+import base64
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from send2trash import send2trash
 
-from app import config
+from app import config, i18n
 
 _RESUME_FILENAME_PREFIX = ".generation_resume_"
 _RESUME_FILENAME_SUFFIX = ".json"
@@ -43,10 +44,46 @@ class ResumeState:
     # sauvegardé avant l'ajout de ce champ, auquel cas l'appelant doit le
     # recalculer lui-même).
     token_count: int = 0
+    # Livre à afficher dès sa sélection, sans relire le fichier source (vides
+    # si l'état a été sauvegardé avant l'ajout de ces champs).
+    book_title: str = ""
+    author: str = ""
+    cover_image: bytes | None = None
+    # Langue dans laquelle la génération a commencé, conservée jusqu'à la fin
+    # (vide si l'état a été sauvegardé avant l'ajout de ce champ).
+    language: str = ""
+    # Brouillon : fiche terminée (BookReport.to_json()) mais pas encore
+    # sauvegardée par l'utilisateur. Vide pour une génération interrompue.
+    report_json: str = ""
+    # Récapitulatif de série (voir series_recap.SeriesJob) : travail complet,
+    # réponses déjà reçues comprises. None pour un livre. book_path est alors
+    # vide, et book_title contient le nom de la série.
+    series: dict | None = None
+    # Prompt des requêtes déjà faites (voir gemini_client.batch_prompt_signature()).
+    # Vide si l'état a été sauvegardé avant l'ajout de ce champ.
+    batch_prompt: str = ""
+    # Livre découpé en lots : [[[titre, texte], ...], tokens] pour chacun, pour
+    # ne pas refaire le comptage et le découpage. Vide s'il tient en une seule
+    # requête, si rien n'est encore compté, ou dans un état plus ancien.
+    batches: list = field(default_factory=list)
+
+    @property
+    def requests_total(self) -> int:
+        """Requêtes de la génération : une par lot, et une finale s'il y a
+        plusieurs lots. batches_total vaut 0 pour un livre non découpé."""
+        return 1 if self.series and self.batches_total == 1 else self.batches_total + 1
 
 
 def compute_book_hash(full_text: str) -> str:
     return hashlib.sha256(full_text.encode("utf-8")).hexdigest()
+
+
+def _decode_cover(encoded: str | None) -> bytes | None:
+    """Une couverture abîmée ne doit jamais faire perdre les lots déjà résumés."""
+    try:
+        return base64.b64decode(encoded) if encoded else None
+    except (ValueError, TypeError):
+        return None
 
 
 def _resume_path(settings_dir: Path, book_hash: str) -> Path:
@@ -69,6 +106,16 @@ def save_resume_state(settings_dir: Path, state: ResumeState) -> None:
                     "batches_total": state.batches_total,
                     "model": state.model,
                     "token_count": state.token_count,
+                    "book_title": state.book_title,
+                    "author": state.author,
+                    "language": state.language,
+                    "report_json": state.report_json,
+                    "series": state.series,
+                    "batch_prompt": state.batch_prompt,
+                    "batches": state.batches,
+                    "cover_image_base64": (
+                        base64.b64encode(state.cover_image).decode("ascii") if state.cover_image else None
+                    ),
                 },
                 ensure_ascii=False,
             ),
@@ -88,6 +135,17 @@ def _load_resume_state_from_path(resume_path: Path) -> ResumeState | None:
             batches_total=int(data["batches_total"]),
             model=data.get("model", _LEGACY_DEFAULT_MODEL),
             token_count=int(data.get("token_count", 0)),
+            book_title=data.get("book_title") or "",
+            author=data.get("author") or "",
+            cover_image=_decode_cover(data.get("cover_image_base64")),
+            language=data["language"] if data.get("language") in i18n.SUPPORTED_LANGUAGES else "",
+            report_json=data.get("report_json") or "",
+            series=data.get("series"),
+            batch_prompt=data.get("batch_prompt") or "",
+            batches=[
+                [[[str(title), str(text)] for title, text in chapters], int(tokens)]
+                for chapters, tokens in data.get("batches") or []
+            ],
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -126,6 +184,15 @@ def load_all_resume_states(settings_dir: Path) -> list[ResumeState]:
         if state is not None:
             states.append(state)
     return states
+
+
+def clear_draft(settings_dir: Path, book_hash: str) -> None:
+    """Efface le brouillon d'une fiche sauvegardée ou abandonnée. Sans passer
+    par la Corbeille, qui recevrait sinon un fichier par livre généré."""
+    try:
+        _resume_path(settings_dir, book_hash).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def clear_resume_state(settings_dir: Path, book_hash: str) -> None:

@@ -4,6 +4,7 @@ dépendance système - contrairement à WeasyPrint qui exige Pango/GTK).
 Dépendances : pip install reportlab pikepdf
 """
 import io
+import math
 import os
 
 import pikepdf
@@ -12,6 +13,7 @@ from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
@@ -29,11 +31,13 @@ from xml.sax.saxutils import escape
 
 from app.book_report import BookReport
 from app.i18n import tr
+from app.series_recap import SeriesRecap
 
 INK = colors.HexColor("#201E1C")
 INK_MUTED = colors.HexColor("#6E6A66")
 NAVY = colors.HexColor("#16283F")
 GOLD = colors.HexColor("#B8863B")
+NUMBER_RED = colors.HexColor("#D90000")
 CREAM = colors.HexColor("#F4EFE6")
 HAIRLINE = colors.HexColor("#E1DAD0")
 
@@ -107,6 +111,7 @@ def _styles() -> dict[str, ParagraphStyle]:
             "author", fontName=FONT_ITALIC, fontSize=13, leading=16,
             alignment=TA_CENTER, textColor=GOLD, spaceAfter=12,
         ),
+        "series_book": ParagraphStyle("series_book", spaceAfter=3, **base),
         "tag": ParagraphStyle(
             "tag", fontName=FONT_BOLD, fontSize=11, leading=14,
             textColor=CREAM, alignment=TA_LEFT,
@@ -312,7 +317,7 @@ def _description_parts(text: str) -> list:
     return parts
 
 
-def _character_flowables(result: BookReport) -> list:
+def _character_flowables(result: BookReport | SeriesRecap) -> list:
     if not result.characters:
         return [Paragraph(tr("main_window.no_characters"), STYLES["muted"])]
     flowables = []
@@ -342,7 +347,19 @@ def _character_flowables(result: BookReport) -> list:
     return flowables
 
 
+def _shorten_to_width(text: str, font: str, size: float, max_width: float) -> str:
+    """Raccourcit le texte, terminé par "...", s'il dépasse la largeur donnée."""
+    if pdfmetrics.stringWidth(text, font, size) <= max_width:
+        return text
+    while text and pdfmetrics.stringWidth(text + "...", font, size) > max_width:
+        text = text[:-1].rstrip()
+    return text + "..."
+
+
 def _footer_factory(book_title: str, ai_model: str):
+    # 1 cm réservé au numéro de page, à droite.
+    short_title = _shorten_to_width(book_title, FONT_ITALIC, 8.5, CONTENT_WIDTH - 1 * cm)
+
     def _footer(canvas, doc):
         canvas.saveState()
         y = MARGIN_BOTTOM - 0.9 * cm
@@ -351,7 +368,7 @@ def _footer_factory(book_title: str, ai_model: str):
         canvas.line(MARGIN_LEFT, y + 12, A4[0] - MARGIN_RIGHT, y + 12)
         canvas.setFont(FONT_ITALIC, 8.5)
         canvas.setFillColor(INK_MUTED)
-        canvas.drawString(MARGIN_LEFT, y, book_title)
+        canvas.drawString(MARGIN_LEFT, y, short_title)
         canvas.setFont(FONT, 8.5)
         canvas.drawRightString(A4[0] - MARGIN_RIGHT, y, str(canvas.getPageNumber()))
         # Mention visuelle discrète (en plus des métadonnées non affichées
@@ -372,7 +389,103 @@ def _footer_factory(book_title: str, ai_model: str):
     return _footer
 
 
-def export_book_report_to_pdf(result: BookReport, output_path: str) -> None:
+class _CoverGrid(Flowable):
+    """Toutes les couvertures d'une série, numérotées en rouge, sur autant de
+    colonnes qu'il en faut pour tenir dans `max_height`."""
+
+    GAP = 8
+    RATIO = 1.5  # hauteur d'une couverture pour une largeur de 1
+
+    def __init__(self, covers: list, max_height: float):
+        super().__init__()
+        self.covers = covers
+        self.width = TEXT_WIDTH
+        self.columns = 0
+        while True:
+            self.columns += 1
+            self.cell_width = min(4 * cm, (TEXT_WIDTH - (self.columns - 1) * self.GAP) / self.columns)
+            self.cell_height = self.cell_width * self.RATIO
+            rows = math.ceil(len(covers) / self.columns)
+            self.height = rows * self.cell_height + (rows - 1) * self.GAP
+            if self.height <= max_height:
+                break
+
+    def wrap(self, available_width, available_height):
+        return self.width, self.height
+
+    def draw(self):
+        for start in range(0, len(self.covers), self.columns):
+            row = self.covers[start:start + self.columns]
+            used = len(row) * self.cell_width + (len(row) - 1) * self.GAP
+            x = (self.width - used) / 2
+            y = self.height - (start // self.columns) * (self.cell_height + self.GAP) - self.cell_height
+            for offset, cover in enumerate(row):
+                self._draw_cover(cover, x, y, start + offset + 1)
+                x += self.cell_width + self.GAP
+
+    def _draw_cover(self, cover: bytes | None, x: float, y: float, number: int) -> None:
+        width, height = self.cell_width, self.cell_height
+        image = None
+        if cover:
+            try:
+                image = ImageReader(io.BytesIO(cover))
+                image_width, image_height = image.getSize()
+                scale = min(width / image_width, height / image_height)
+                x, y = x + (width - image_width * scale) / 2, y + (height - image_height * scale) / 2
+                width, height = image_width * scale, image_height * scale
+                self.canv.drawImage(image, x, y, width, height)
+            except Exception:  # noqa: BLE001 - une couverture illisible ne bloque pas l'export
+                image = None
+        if image is None:
+            self.canv.setFillColor(HAIRLINE)
+            self.canv.rect(x, y, width, height, stroke=0, fill=1)
+        self.canv.setStrokeColor(INK_MUTED)
+        self.canv.setLineWidth(0.5)
+        self.canv.rect(x, y, width, height, stroke=1, fill=0)
+        # Contour blanc dessous : lisible sur une couverture rouge ou sombre.
+        size = self.cell_height * 0.22
+        left, base = x + size * 0.2, y + height - size * 0.95
+        for mode, color in ((1, colors.white), (0, NUMBER_RED)):
+            # Un nouveau texte n'annule pas le mode du précédent : sans ceci, le
+            # second passage redessinerait le contour, en rouge.
+            self.canv.saveState()
+            text = self.canv.beginText(left, base)
+            text.setFont("Helvetica-Bold", size)
+            text.setTextRenderMode(mode)
+            self.canv.setLineWidth(size * 0.16)
+            self.canv.setLineJoin(1)
+            text.setStrokeColor(color)
+            text.setFillColor(color)
+            text.textOut(str(number))
+            self.canv.drawText(text)
+            self.canv.restoreState()
+
+
+def export_series_recap_to_pdf(result: SeriesRecap, output_path: str) -> None:
+    story = [
+        Paragraph(escape(result.series_name), STYLES["title"]),
+        Paragraph(escape(tr("series.recap_name")), STYLES["author"]),
+        HRFlowable(width=2.2 * cm, thickness=2, color=GOLD, spaceBefore=0, spaceAfter=14, hAlign="CENTER"),
+    ]
+    if result.books:
+        story += [_CoverGrid([book.cover_image for book in result.books], 12 * cm), Spacer(1, 14)]
+    for number, book in enumerate(result.books, start=1):
+        line = f"{number}. {book.title}" + (f" - {book.author}" if book.author else "")
+        story.append(Paragraph(escape(line), STYLES["series_book"]))
+    for tab, text in (
+        ("essentials", result.essentials_text),
+        ("story", result.story_text),
+        ("characters", None),
+        ("open_threads", result.open_threads_text),
+        ("analysis", result.analysis_text),
+    ):
+        story.append(PageBreak())
+        story.extend(_tag_heading(tr(f"series.tab_{tab}")))
+        story.extend(_character_flowables(result) if text is None else _body_flowables(text))
+    _build_pdf(story, output_path, result.series_name, result.authors(), result.ai_model)
+
+
+def _build_pdf(story: list, output_path: str, title: str, author: str, ai_model: str) -> None:
     document = SimpleDocTemplate(
         output_path,
         pagesize=A4,
@@ -380,18 +493,41 @@ def export_book_report_to_pdf(result: BookReport, output_path: str) -> None:
         rightMargin=MARGIN_RIGHT,
         topMargin=MARGIN_TOP,
         bottomMargin=MARGIN_BOTTOM,
-        title=result.book_title,
-        author=result.author,
+        title=title,
+        author=author,
         # Mention de transparence sur l'origine IA du contenu dans les
         # métadonnées du document (propriété standard /Keywords, jamais
         # affichée dans le contenu visible du PDF), consultable via les
         # propriétés du fichier dans un lecteur PDF. Absente si ai_model est
         # vide (fiche pour laquelle le modèle n'est pas connu).
         keywords=(
-            tr("pdf_export.ai_generated_keywords", model=result.ai_model) if result.ai_model else ""
+            tr("pdf_export.ai_generated_keywords", model=ai_model) if ai_model else ""
         ),
     )
+    footer = _footer_factory(title, ai_model)
+    document.build(story, onFirstPage=lambda c, d: None, onLaterPages=footer)
 
+    # ReportLab n'écrit que le dictionnaire /Info classique (title=/author=/
+    # keywords= ci-dessus), lisible par pypdf ou Adobe Acrobat mais jamais
+    # affiché par l'onglet Détails de l'Explorateur Windows, qui ne lit que
+    # les métadonnées XMP (bloc XML/RDF séparé). pikepdf rouvre ici le PDF
+    # tout juste généré pour y ajouter ce bloc XMP en plus (le /Info n'est ni
+    # retiré ni modifié), avec les mêmes valeurs, pour que Titre/Auteurs/Mots
+    # clés apparaissent enfin dans Windows. Jamais de retouche d'un PDF déjà
+    # remis à l'utilisateur : uniquement dans cette même passe d'export.
+    try:
+        with pikepdf.open(output_path, allow_overwriting_input=True) as pdf:
+            with pdf.open_metadata() as meta:
+                meta["dc:title"] = title
+                meta["dc:creator"] = [author]
+                if ai_model:
+                    meta["pdf:Keywords"] = tr("pdf_export.ai_generated_keywords", model=ai_model)
+            pdf.save(output_path)
+    except Exception:  # noqa: BLE001 - le PDF de base (/Info correct) existe déjà, jamais bloquant
+        pass
+
+
+def export_book_report_to_pdf(result: BookReport, output_path: str) -> None:
     story = []
 
     if result.cover_image:
@@ -438,24 +574,4 @@ def export_book_report_to_pdf(result: BookReport, output_path: str) -> None:
     story.extend(_tag_heading(tr("pdf_export.analysis_heading")))
     story.extend(_body_flowables(result.analysis_text))
 
-    footer = _footer_factory(result.book_title, result.ai_model)
-    document.build(story, onFirstPage=lambda c, d: None, onLaterPages=footer)
-
-    # ReportLab n'écrit que le dictionnaire /Info classique (title=/author=/
-    # keywords= ci-dessus), lisible par pypdf ou Adobe Acrobat mais jamais
-    # affiché par l'onglet Détails de l'Explorateur Windows, qui ne lit que
-    # les métadonnées XMP (bloc XML/RDF séparé). pikepdf rouvre ici le PDF
-    # tout juste généré pour y ajouter ce bloc XMP en plus (le /Info n'est ni
-    # retiré ni modifié), avec les mêmes valeurs, pour que Titre/Auteurs/Mots
-    # clés apparaissent enfin dans Windows. Jamais de retouche d'un PDF déjà
-    # remis à l'utilisateur : uniquement dans cette même passe d'export.
-    try:
-        with pikepdf.open(output_path, allow_overwriting_input=True) as pdf:
-            with pdf.open_metadata() as meta:
-                meta["dc:title"] = result.book_title
-                meta["dc:creator"] = [result.author]
-                if result.ai_model:
-                    meta["pdf:Keywords"] = tr("pdf_export.ai_generated_keywords", model=result.ai_model)
-            pdf.save(output_path)
-    except Exception:  # noqa: BLE001 - le PDF de base (/Info correct) existe déjà, jamais bloquant
-        pass
+    _build_pdf(story, output_path, result.book_title, result.author, result.ai_model)

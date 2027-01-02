@@ -7,7 +7,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('LICENSE', '.'), ('CHANGELOG.md', '.'), ('icons/open-book_4681875.png', 'icons'), ('icons/MosaicView.png', 'icons'), ('icons/MosaicView_exe.png', 'icons'), ('locales', 'locales'), ('assets/success.wav', 'assets'), ('Fiches', 'Fiches'), ('shell_thumbnail/bin/DistillatThumbs.dll', 'shell_thumbnail/bin')]
+    datas=[('LICENSE', '.'), ('CHANGELOG.md', '.'), ('icons/open-book_4681875.png', 'icons'), ('icons/MosaicView.png', 'icons'), ('icons/MosaicView_exe.png', 'icons'), ('icons/BTN_Batch_Undo.png', 'icons'), ('icons/BTN_Batch_Redo.png', 'icons'), ('locales', 'locales'), ('assets/success.wav', 'assets'), ('Fiches', 'Fiches'), ('shell_thumbnail/bin/DistillatThumbs.dll', 'shell_thumbnail/bin')]
     + collect_data_files('tzdata'),
     hiddenimports=[
         'google.genai',

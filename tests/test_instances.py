@@ -20,9 +20,9 @@ from tests.support import (
 
 import psutil
 
-import main
-from app import config, generation_resume, instance_lock, main_window
+from app import config, generation_resume, instance_lock, instance_routing, main_window
 from app.book_report import BookReport
+from app.library import Library
 
 _TIMEOUT = 30
 
@@ -156,16 +156,35 @@ class MultiInstanceTests(DistillatTestCase):
         path = self.work_dir / "fiche é.dstl"
         BookReport("Titre reçu", "A", "r", "d", [], "a").save(path)
         (instance,) = self.start(1)
-        self.assertTrue(main._route_to_empty_instance(str(path)))
+        self.assertTrue(instance_routing.route_to_empty_instance(str(path)))
         title = "window.last_result and window.last_result.book_title"
         self.assertTrue(wait_until(lambda: instance.ask(title) == "Titre reçu"))
         # L'instance affiche maintenant une fiche : elle n'est plus libre.
-        self.assertFalse(main._route_to_empty_instance(str(path)))
+        self.assertFalse(instance_routing.route_to_empty_instance(str(path)))
+
+    def test_library_changes_are_seen_in_the_other_window(self):
+        first, second = self.start(2)
+        Library().set_first_opening_done()
+        for instance in (first, second):
+            instance.ask("window._on_library_clicked()")
+        first.ask("window.library_window._change(window.library.create_group, 'Nouveau')")
+        names = "[group.name for group in window.library_window._groups]"
+        self.assertTrue(wait_until(lambda: second.ask(names) == ["Nouveau"]))
+
+    def test_library_report_goes_to_a_free_window_during_a_generation(self):
+        path = self.work_dir / "fiche.dstl"
+        BookReport("Titre reçu", "A", "r", "d", [], "a").save(path)
+        first, second = self.start(2)
+        first.ask("window.drop_zone.set_busy(True)")
+        first.ask(f"window._on_open_library_report({str(path)!r})")
+        title = "window.last_result and window.last_result.book_title"
+        self.assertTrue(wait_until(lambda: second.ask(title) == "Titre reçu"))
+        self.assertIsNone(first.ask(title))
 
     def test_crashed_instance_does_not_receive_the_report(self):
         (instance,) = self.start(1)
         instance.kill()
-        self.assertFalse(main._route_to_empty_instance("x.dstl"))
+        self.assertFalse(instance_routing.route_to_empty_instance("x.dstl"))
 
     def test_pending_resume_selected_in_one_window_is_locked_in_the_other(self):
         state = generation_resume.ResumeState("livre.epub", BOOK_HASH, [("a", "b")], 1, 3)

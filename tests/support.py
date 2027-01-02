@@ -138,6 +138,7 @@ class DistillatTestCase(unittest.TestCase):
         self.settings_dir = config.get_settings_dir()
         shutil.rmtree(self.settings_dir)
         self.settings_dir.mkdir()
+        shutil.rmtree(config.get_library_path().parent, ignore_errors=True)
         self.settings_path = self.settings_dir / "settings.json"
         config.take_corrupt_settings_backup()
         self.work_dir = Path(tempfile.mkdtemp(dir=TEMP_DIR))
@@ -152,10 +153,13 @@ class DistillatTestCase(unittest.TestCase):
         """Remplace les messages (avertissement, erreur, information) par une
         liste de couples (type, texte), pour qu'aucun ne bloque le test."""
         messages = []
-        for kind in ("warning", "critical", "information"):
+        for kind in ("warning", "critical"):
             self.patch(
                 QMessageBox, kind, lambda *args, kind=kind, **kwargs: messages.append((kind, str(args[2])))
             )
+        self.patch(
+            main_window, "show_information", lambda parent, title, text: messages.append(("information", text))
+        )
         return messages
 
     def answer_question(self, button_text):
@@ -185,16 +189,18 @@ class DistillatTestCase(unittest.TestCase):
         self.addCleanup(close)
         return window
 
-    def generate(self, replies, resume_state=None):
+    def generate(self, replies, resume_state=None, profile_id=None):
         """Lance une génération complète. Retourne (statut, résultat ou
         message d'erreur, client simulé, suivi de quota)."""
+        if resume_state is None:
+            generation_resume.clear_draft(self.settings_dir, BOOK_HASH)
         book = BookContent("T", "A", BOOK_TEXT, [Chapter(f"c{i}", "x") for i in range(3)])
         client = FakeGemini(replies)
-        self.patch(worker, "parse_book", lambda path: book)
+        self.patch(worker, "parse_book", lambda path, language=None: book)
         self.patch(gemini_client, "configure", lambda key: None)
         self.patch(gemini_client, "_client", client)
         tracker = QuotaTracker(daily_state_path=self.work_dir / "quota.json")
-        summarizer = worker.SummarizeWorker("livre.epub", "cle", tracker, None, resume_state)
+        summarizer = worker.SummarizeWorker("livre.epub", "cle", tracker, profile_id, resume_state)
         outcome = []
         summarizer.failed.connect(lambda message, kind: outcome.append(("failed", message)))
         summarizer.finished_ok.connect(lambda report: outcome.append(("ok", report)))

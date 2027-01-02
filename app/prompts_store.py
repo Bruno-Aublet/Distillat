@@ -17,6 +17,10 @@ PROMPT_KEYS = (
     "full_report",
     "chapter_summary",
     "consolidation",
+    # Récapitulatif de série (voir app/series_prompts.py).
+    "series_full",
+    "series_batch",
+    "series_final",
 )
 
 # Langue à laquelle rattacher un ancien prompts.json à plat (format antérieur

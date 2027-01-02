@@ -40,6 +40,7 @@ a:hover{color:#5f3d1c}
   .dst-h1{font-size:38px !important}
   .dst-steps{padding:48px 24px !important}
   .dst-stepsGrid{grid-template-columns:1fr 1fr !important;gap:28px !important}
+  .dst-library{padding:0 24px 48px !important}
   .dst-quotas{padding:40px 24px !important}
   .dst-quotasRow{gap:32px !important;flex-wrap:wrap !important}
   .dst-twoCol{grid-template-columns:1fr !important;gap:32px !important;padding:40px 24px !important}
@@ -98,6 +99,11 @@ a:hover{color:#5f3d1c}
         </sc-for>
       </div>
     </div>
+    <div class="dst-library" style="padding:0 96px 64px;text-align:center">
+      <h2 style="font:700 34px 'EB Garamond',serif;margin:0 0 12px">📚 {{ t.libTitle }}</h2>
+      <p style="font-size:18px;line-height:1.6;color:#4b3b28;max-width:720px;margin:0 auto 12px;text-wrap:pretty">{{ t.libBody1 }}</p>
+      <p style="font-size:18px;line-height:1.6;color:#4b3b28;max-width:720px;margin:0 auto;text-wrap:pretty">{{ t.libBody2 }}</p>
+    </div>
     <div class="dst-quotas" style="background:#efe6d1;border-top:1px solid #d8ccb4;border-bottom:1px solid #d8ccb4;padding:56px 96px;text-align:center">
       <h2 style="font:700 34px 'EB Garamond',serif;margin:0 0 12px">{{ t.quotasTitle }}</h2>
       <p style="font-size:18px;line-height:1.6;color:#4b3b28;max-width:720px;margin:0 auto 36px;text-wrap:pretty">{{ t.quotasIntro }}</p>
@@ -150,7 +156,7 @@ class Component extends DCLogic {
   dict() {
     return {
       fr: {
-        version: 'v1.6.3 · Windows · Gratuit & open source',
+        version: 'v1.7.0 · Windows · Gratuit & open source',
         tagline: 'La mémoire de vos lectures, distillée.',
         hook1: "Le tome 8 de votre saga préférée vient de sortir, et vous mourez d'envie de le lire. Sauf que le tome 7, c'était il y a 4 ans, et vos souvenirs sont un peu flous : qui étaient déjà ces personnages secondaires ? Et il se passait quoi, à la fin ? Bien sur, vous pourriez tout relire depuis le début, mais entre le boulot et le reste, ce n'est pas vraiment comme si vous aviez le temps...",
         hook2: "Si cette situation vous parle, Distillat est fait pour vous. Déposez simplement votre fichier EPUB ou PDF dans la zone prévue à cet effet, et laissez l'application faire le travail : quelques instants plus tard, vous obtenez un résumé, des fiches détaillées pour chaque personnage important et une analyse de l'œuvre, le tout prêt à consulter dans l'interface ou à exporter en PDF, prêt à être lu avant d'attaquer la suite. Plus besoin de fouiller dans d'obscurs forums ou de demander à un ami de vous faire un topo : tout est là, généré directement à partir du roman lui même.",
@@ -164,7 +170,10 @@ class Component extends DCLogic {
         s1t: 'Déposez', s1d: 'Glissez votre EPUB ou PDF dans la zone de dépôt, ou cliquez pour parcourir.',
         s2t: 'Résumez', s2d: "Un clic. Gemini lit le livre en entier, chapitre par chapitre s'il le faut.",
         s3t: 'Consultez', s3d: 'Couverture, résumé court, résumé détaillé, personnages, analyse : cinq onglets, tous éditables.',
-        s4t: 'Exportez', s4d: 'Sauvegardez la fiche en .distillat.json, ou exportez un PDF mis en forme.',
+        s4t: 'Exportez', s4d: 'Sauvegardez la fiche en .dstl, ou exportez un PDF mis en forme.',
+        libTitle: 'Vos lectures, à portée de main',
+        libBody1: "La bibliothèque réunit vos fiches sur des étagères, et une simple recherche par titre ou par auteur vous permet de retrouver un livre parmi tous les autres. Chaque nouvelle fiche que vous sauvegardez y prend place automatiquement, et vous pouvez organiser l'ensemble à votre guise en groupes et en sous-groupes.",
+        libBody2: "Distillat peut aussi résumer une série entière à partir de toutes les fiches de ses livres. Ce récapitulatif présente l'essentiel de la série, raconte son histoire et décrit ses personnages. Il rappelle aussi les intrigues encore en suspens et propose une analyse de l'ensemble.",
         quotasTitle: 'Le palier gratuit de Gemini suffit',
         quotasIntro: "Aucun abonnement, aucune facturation : une clé API gratuite de Google AI Studio. Distillat surveille vos quotas en temps réel et vous avertit dès 80 % d'une limite.",
         rpm: 'requêtes / minute', tpm: 'tokens / minute', rpd: 'requêtes / jour', tpmVal: '250 000',
@@ -181,7 +190,7 @@ class Component extends DCLogic {
         contact: 'Contact'
       },
       en: {
-        version: 'v1.6.3 · Windows · Free & open source',
+        version: 'v1.7.0 · Windows · Free & open source',
         tagline: 'Your reading memory, distilled.',
         hook1: "Book 8 of your favorite saga just came out, and you're dying to read it. Except book 7 was 4 years ago, and your memories are a bit fuzzy: who were those secondary characters again? And what happened at the end? Sure, you could reread everything from the start, but between work and everything else, that's not exactly realistic...",
         hook2: "If this sounds familiar, Distillat is for you. Simply drop your EPUB or PDF file into the designated area, and let the app do the work: a few moments later, you get a summary, detailed sheets for every important character, and an analysis of the work, all ready to view in the interface or export to PDF, so you can catch up before diving into the sequel. No more digging through obscure forums or asking a friend for a recap: it's all right there, generated directly from the novel itself.",
@@ -195,7 +204,10 @@ class Component extends DCLogic {
         s1t: 'Drop', s1d: 'Drag your EPUB or PDF into the drop zone, or click to browse.',
         s2t: 'Summarize', s2d: 'One click. Gemini reads the whole book, chapter by chapter if needed.',
         s3t: 'Browse', s3d: 'Cover, short summary, detailed summary, characters, analysis: five tabs, all editable.',
-        s4t: 'Export', s4d: 'Save the report as .distillat.json, or export a formatted PDF.',
+        s4t: 'Export', s4d: 'Save the report as .dstl, or export a formatted PDF.',
+        libTitle: 'Your reading, within reach',
+        libBody1: "The library gathers your reports on shelves, and a simple search by title or author lets you find one book among all the others. Every new report you save takes its place there automatically, and you can organize the whole collection however you like into groups and subgroups.",
+        libBody2: "Distillat can also summarize an entire series from all the reports of its books. This recap presents the essentials of the series, tells its story and describes its characters. It also recalls the plot threads still unresolved and offers an analysis of the whole.",
         quotasTitle: "Gemini's free tier is enough",
         quotasIntro: 'No subscription, no billing: one free API key from Google AI Studio. Distillat tracks your quotas in real time and warns you at 80% of any limit.',
         rpm: 'requests / minute', tpm: 'tokens / minute', rpd: 'requests / day', tpmVal: '250,000',

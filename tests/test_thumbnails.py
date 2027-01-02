@@ -14,6 +14,7 @@ from tests.support import PROJECT_DIR, DistillatTestCase
 from PIL import Image
 
 from app import config
+from app.series_recap import SeriesBook, SeriesRecap
 
 DLL_PATH = PROJECT_DIR / "shell_thumbnail" / "bin" / "DistillatThumbs.dll"
 
@@ -105,6 +106,14 @@ def _report(cover, **fields):
 
 
 class ThumbnailDllTests(DistillatTestCase):
+    def test_series_recap_has_a_thumbnail(self):
+        path = self.work_dir / "serie.dstl"
+        cover = base64.b64decode(_cover(400, 600))
+        for covers in ([cover] * 4, [cover, None], [None, None]):
+            with self.subTest(len(covers)):
+                SeriesRecap("S", [SeriesBook("A", "B", "a.dstl", image) for image in covers]).save(path)
+                self.assertEqual(max(thumbnail_size(path.read_bytes())), 256)
+
     def test_cover_keeps_its_proportions(self):
         self.assertEqual(thumbnail_size(_report(_cover(400, 600))), (170, 256))
         self.assertEqual(thumbnail_size(_report(_cover(600, 300)), size=96), (96, 48))

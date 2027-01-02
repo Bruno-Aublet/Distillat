@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.7.0] - 2027-01-02 - Bibliothèque de fiches, récapitulatif de série, barre d'avancement de la génération et améliorations diverses
+
+- Nouvelle bibliothèque : toutes vos fiches sur des étagères, avec leur couverture, classées par dossier, par auteur ou dans vos propres groupes et sous-groupes. Un double-clic ouvre la fiche, et chaque nouvelle fiche sauvegardée s'y ajoute toute seule.
+- Récapitulatif de série : depuis un groupe de la bibliothèque, Distillat résume toute une série à partir de vos fiches, sans relire les livres (l'essentiel, l'histoire, les personnages, les intrigues en suspens et l'analyse). Vous choisissez les livres et leur ordre à la souris, et le nombre de requêtes à Gemini est affiché avant de lancer. Le récapitulatif est modifiable, se sauvegarde, s'exporte en PDF, se range dans la bibliothèque et se met à jour quand un nouveau tome s'ajoute. En cas d'échec, la préparation et les requêtes déjà réussies sont gardées. Ses prompts sont modifiables dans la fenêtre Prompts, séparés de ceux d'un livre. Dans l'Explorateur Windows, son fichier montre trois couvertures en éventail avec un bandeau rouge « SÉRIE ».
+- Dans la fenêtre des profils, il suffit désormais de double-cliquer sur un profil pour l'activer, sans passer par le bouton « Utiliser ».
+- Pendant la génération d'une fiche, l'onglet Couverture affiche la couverture, le titre et l'auteur du livre, barrés de la mention « EN COURS ». Un livre en attente de reprise s'affiche de la même façon dès sa sélection, avec la mention « À REPRENDRE ». Après l'échec d'une génération, la couverture, le titre et l'auteur restent affichés, au lieu de disparaître, avec la mention « À REPRENDRE » si la génération peut être reprise (serveurs de Gemini surchargés, par exemple), sinon « ÉCHEC ».
+- Pendant la génération d'une fiche, une barre d'avancement indique ce qui est fait, en cours et à venir, avec un segment par requête. Pour un livre volumineux, les lots de chapitres y sont séparés de la rédaction finale, et en cas d'échec le segment concerné passe en rouge.
+- La couverture ne recouvre plus le titre et l'auteur du livre quand la fenêtre manque de hauteur : elle se réduit automatiquement, sans être déformée. La fenêtre s'ouvre aussi un peu plus haute, si l'écran le permet.
+- Le bouton « Retirer » est désactivé pendant une génération. Dans la fenêtre principale, survoler un bouton grisé indique désormais pourquoi il n'est pas disponible.
+- Dans la fenêtre du changelog, les versions sont davantage espacées, pour une lecture plus facile.
+- Tant qu'aucune fiche n'est affichée, les onglets vides sont grisés et l'application revient sur l'onglet Couverture, au lieu de rester sur un onglet vide. Ouvrir une fiche affiche aussi toujours l'onglet Couverture, au lieu de rester sur l'onglet de la fiche précédente.
+- Après l'enregistrement d'une fiche ou un export PDF, le chemin affiché est désormais cliquable : il ouvre l'Explorateur Windows avec le fichier sélectionné.
+- Les messages d'information et les questions affichent désormais l'icône de Distillat, à la place des icônes bleues de Windows.
+- Les menus du clic droit (champs de texte, liens, champs numériques, barres de défilement) s'affichent désormais dans la langue de l'interface, au lieu de rester en anglais.
+- Un livre dont un chapitre est trop long pour une seule requête (par exemple un EPUB sans découpage en chapitres) est désormais découpé automatiquement, au lieu d'échouer à chaque essai.
+- Nouveaux raccourcis clavier : Ctrl+O ouvre un livre ou une fiche, Ctrl+S sauvegarde la fiche, Ctrl+F recherche un texte dans l'onglet affiché.
+- Générations interrompues et fenêtre « Reprises en attente » : un livre dont la génération échoue dès la première requête n'est plus à redéposer, il reste dans cette fenêtre, même après la fermeture de Distillat, et la relance ne refait ni le comptage ni le découpage du livre. Un livre déplacé dans un autre dossier retrouve aussi ses lots déjà résumés. Une fiche terminée mais pas encore sauvegardée n'est plus perdue en cas de plantage : elle se récupère dans cette même fenêtre, sans nouvelle requête. Une génération reprise se termine désormais dans la langue où elle a commencé, dès qu'une première requête a réussi, même si la langue de l'interface a changé entre-temps (certains livres repartaient alors de zéro) ; cette langue est indiquée dans la fenêtre. Si le prompt a été modifié entre-temps, au moment de reprendre un livre ou une série, Distillat signale que les requêtes déjà faites l'ont été avec l'ancien prompt, et propose de continuer, de tout recommencer avec le nouveau prompt ou d'annuler.
+- Livres EPUB : tous les auteurs sont désormais repris, et un livre sans titre prend le nom de son fichier.
+- Export PDF : un titre très long ne recouvre plus le numéro de page en bas de page.
+- La fenêtre de présentation de MosaicView affiche désormais la nouvelle icône de l'application.
+
 ## [1.6.3] - 2026-12-31 - Moins d'astérisques parasites dans les fiches
 
 - Gemini entourait parfois les titres d'œuvres d'astérisques, affichés tels quels dans la fiche : les prompts par défaut (français et anglais) l'interdisent désormais explicitement. Un prompt personnalisé n'est pas modifié.

@@ -228,6 +228,8 @@ sauvegarde JSON et/ou export PDF.
   API nommés (keyring), `settings.json` (langue, prompts par profil, derniers
   dossiers), migration des anciens fichiers, association de fichier `.dstl`
   et enregistrement du gestionnaire de miniatures `.dstl`.
+- **`app/instance_routing.py`** : envoi d'une fiche à ouvrir vers une fenêtre
+  de Distillat déjà ouverte et vide.
 - **`app/instance_lock.py`** : verrous inter-instances (fichiers PID) par
   profil de clé API et par livre en cours de génération ou en attente de
   reprise sélectionné, pour l'usage à plusieurs instances de Distillat en
@@ -258,7 +260,16 @@ sauvegarde JSON et/ou export PDF.
 - **`app/book_report.py`** (`BookReport`, `Character`) : structure de données
   de la fiche + sérialisation JSON.
 - **`app/pdf_export.py`** : export PDF éditorial via ReportLab.
-- **`app/main_window.py`** (~1700 lignes) : toute l'UI - fenêtre principale,
+- **`app/series_recap.py`**, **`app/series_generation.py`**,
+  **`app/series_prompts.py`**, **`app/series_window.py`** (`SeriesWindow`),
+  **`app/cover_wheel.py`** (`CoverWheel`) : récapitulatif de série écrit à
+  partir des fiches (données et fichier, génération, prompts, fenêtre de
+  préparation, roue des couvertures).
+- **`app/library.py`** (`Library`) : bibliothèque de fiches (fichier SQLite
+  `.dstb`, indépendant des fiches), groupes et sous-groupes, annuler/refaire.
+- **`app/library_window.py`** (`LibraryWindow`) : fenêtre de la bibliothèque
+  (étagères, arborescence des groupes, recherche de fiches).
+- **`app/main_window.py`** : toute l'UI - fenêtre principale,
   dialogues, édition/round-trip du texte (point sensible, voir
   `ARCHITECTURE.md`), protection contre perte de données non sauvegardées.
 

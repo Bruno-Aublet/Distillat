@@ -58,12 +58,14 @@ class CorruptSettingsWarningTests(DistillatTestCase):
             QApplication=mock.Mock(return_value=mock.Mock(exec_=mock.Mock(return_value=0))),
             QSplashScreen=mock.Mock(),
             MainWindow=mock.Mock(),
-            _route_to_empty_instance=lambda path: routed,
+            route_to_empty_instance=lambda path: routed,
         ), mock.patch.multiple(
             config,
             copy_sample_reports=mock.Mock(),
             ensure_dstl_file_association=mock.Mock(),
             ensure_dstl_thumbnail_handler=mock.Mock(),
+        ), mock.patch.object(
+            main.i18n, "install_qt_menu_translator"  # refuse un faux QApplication
         ), mock.patch.object(sys, "argv", ["main.py", *arguments]):
             try:
                 main.main()

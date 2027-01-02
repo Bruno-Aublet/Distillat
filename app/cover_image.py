@@ -37,3 +37,18 @@ def shrink_cover_image(raw_bytes: bytes) -> bytes:
     shrunk_bytes = output.getvalue()
 
     return shrunk_bytes if len(shrunk_bytes) < len(raw_bytes) else raw_bytes
+
+
+def cover_thumbnail(raw_bytes: bytes, height: int) -> bytes | None:
+    """Petite version JPEG d'une couverture, `height` pixels de haut au plus,
+    pour la bibliothèque. None si l'image est illisible."""
+    try:
+        image = Image.open(io.BytesIO(raw_bytes))
+        image.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        return None
+    if image.height > height:
+        image = image.resize((max(1, round(image.width * height / image.height)), height), Image.LANCZOS)
+    output = io.BytesIO()
+    image.convert("RGB").save(output, format="JPEG", quality=JPEG_QUALITY, optimize=True)
+    return output.getvalue()
